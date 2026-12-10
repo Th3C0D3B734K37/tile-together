@@ -1,0 +1,714 @@
+import QtQuick
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import "Windows.js" as Windows
+import "SnapLayout.js" as SnapLayout
+import "Focus.js" as Focus
+
+Item {
+  id: root
+
+  property var shell: null
+  property string mode: ""
+  readonly property bool opened: mode !== ""
+  property bool switchVisible: false
+  property string output: ""
+  property var screenForOutput: Quickshell.screens.find(screen => screen.name === output) || null
+  property var recent: []
+  property var recentTargets: []
+  property var addresses: []
+  property string selected: ""
+  property var edgePreview: null
+  property var snapBarTarget: null
+  property var snapChoice: null
+  property var savedPairs: ({})
+  property var snapGroups: ({})
+  property var windowZones: ({})
+  property var undoRecord: null
+  property var switchRows: []
+  property bool readingPanes: false
+  property bool releasedAlt: false
+  property int switchOffset: 0
+  property int switchGesture: 0
+  property int pendingGesture: 0
+  property string switchOrigin: ""
+  property string pendingPane: ""
+  property string pendingTerminal: ""
+  property string pendingFocus: ""
+  property int pendingRestoreWorkspace: 0
+  property bool pickerMapped: false
+  property string errorKey: ""
+  property bool busy: applyLayout.running
+  property bool sessionLocked: shell ? shell.sessionLocked === true : false
+
+  readonly property var windowRows: {
+    const rows = []
+    for (const window of Hyprland.toplevels.values) {
+      const info = window.lastIpcObject || ({})
+      const workspace = String(info.workspace?.name || window.workspace?.name || "")
+      const address = Windows.addressOf(window.address)
+      if (!address || !Windows.includeWindow(workspace) || info.mapped === false) continue
+      const app = String(window.wayland?.appId || info.class || info.initialClass || "").slice(0, 256)
+      const fullscreen = Number(info.fullscreen) || 0
+      const ineligible = info.pinned || (info.grouped || []).length > 0
+      rows.push({ address, workspace, app,
+        title: String(window.title || info.title || app).slice(0, 512),
+        capture: window.wayland || null,
+        minimized: Windows.minimizedWorkspace(workspace),
+        floating: !!info.floating,
+        from: Windows.originalWorkspace(info.tags),
+        focusHistory: info.focusHistoryID >= 0 ? info.focusHistoryID : Infinity,
+        canSnap: !(fullscreen >= 2 || ineligible) })
+    }
+    return rows
+  }
+
+  function row(address) {
+    return windowRows.find(entry => entry.address === address) || null
+  }
+
+  function displayRow(key) {
+    return mode === "switch" ? switchRows.find(entry => entry.key === key) || null : row(key)
+  }
+
+  function beginSwitch(direction, gesture) {
+    const current = Windows.addressOf(Hyprland.activeToplevel?.address)
+    if (current) rememberActive(current)
+    switchOrigin = current || recent[0] || ""
+    switchOffset = direction
+    switchGesture = gesture
+    releasedAlt = false
+    output = Hyprland.focusedMonitor?.name || ""
+    edgePreview = null
+    snapBarTarget = null
+    snapChoice = null
+    errorKey = ""
+    mode = "switch"
+
+    const hosts = windowRows.filter(entry => entry.app === "org.omarchy.herdr")
+    if (hosts.length === 1) {
+      readingPanes = true
+      const host = hosts[0].address
+      herdr.listPanes(result => finishSwitchList(host, result))
+    } else {
+      herdr.cancel()
+      finishSwitchList("", null)
+    }
+  }
+
+  function finishSwitchList(host, catalog) {
+    if (mode !== "switch") return
+    readingPanes = false
+    const rows = []
+    for (const window of Windows.sortWindows(windowRows, recent)) {
+      if (window.address === host) {
+        const panes = Windows.herdrPanes(window, catalog)
+        if (panes.length) {
+          rows.push(...panes)
+          continue
+        }
+      }
+      rows.push(Object.assign({ key: window.address }, window))
+    }
+    const activePane = switchOrigin === host && rows.find(entry => entry.pane && entry.paneFocused)
+    const origin = activePane ? activePane.key : switchOrigin
+    rememberTarget(origin)
+    const order = new Map(recentTargets.map((key, rank) => [key, rank]))
+    rows.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity))
+    switchRows = rows
+    addresses = rows.map(entry => entry.key)
+    const index = addresses.indexOf(origin)
+    const first = index >= 0 ? Windows.cycle(index, switchOffset, addresses.length)
+                              : switchOffset < 0 ? addresses.length - 1 : 0
+    selected = addresses[first] || ""
+    if (releasedAlt) releaseAlt()
+  }
+
+  function close() {
+    if (!pendingPane) herdr.cancel()
+    readingPanes = false
+    releasedAlt = false
+    switchGesture = 0
+    switchRows = []
+    mode = ""
+    switchVisible = false
+    addresses = []
+    selected = ""
+    edgePreview = null
+    snapBarTarget = null
+    snapChoice = null
+  }
+
+  function dismiss() {
+    const wasOpened = opened
+    close()
+    if (shell && wasOpened) shell.hide("community.tile-together")
+  }
+
+  function step(direction, gesture) {
+    if (busy || sessionLocked) return
+    if (mode !== "switch" || switchGesture !== gesture) beginSwitch(direction, gesture)
+    else if (readingPanes) switchOffset += direction
+    else selectRelative(direction)
+  }
+
+  function selectRelative(offset) {
+    const index = Windows.cycle(addresses.indexOf(selected), offset, addresses.length)
+    selected = addresses[index] || ""
+  }
+
+  function rememberActive(address) {
+    if (address && recent[0] !== address)
+      recent = [address].concat(recent.filter(entry => entry !== address)).slice(0, 256)
+  }
+
+  function rememberTarget(key) {
+    if (key && recentTargets[0] !== key)
+      recentTargets = [key].concat(recentTargets.filter(entry => entry !== key)).slice(0, 256)
+  }
+
+  function releaseAlt(gesture) {
+    if (mode !== "switch" || (gesture !== undefined && gesture !== switchGesture)) return
+    if (readingPanes) {
+      releasedAlt = true
+      return
+    }
+    const target = selected
+    if (!target) {
+      dismiss()
+      return
+    }
+    activate(target)
+  }
+
+  function cancelSwitch(gesture) {
+    if (mode === "switch" && switchGesture === gesture) dismiss()
+  }
+
+  function activate(key, skipPair) {
+    if (sessionLocked || busy) return
+    if (mode === "snap") {
+      chooseCompanion(key)
+      return
+    }
+    const entry = displayRow(key)
+    const address = entry?.address || key
+    const pane = entry?.pane || ""
+    const terminal = entry?.terminal || ""
+    const window = row(address)
+    if (!window) {
+      if (mode === "switch") dismiss()
+      else errorKey = "status.missing"
+      return
+    }
+    let restoreWorkspace = 0
+    if (window.minimized) {
+      const last = savedPairs[address]
+      const partner = last ? row(last.partner) : null
+      const original = String(window.from)
+      if (!skipPair && last?.output && partner?.workspace === original) {
+        const monitor = Hyprland.monitors.values.find(entry => entry.name === last.output)
+        if (monitor?.activeWorkspace?.id === window.from) {
+          try {
+            const partnerZone = last.partnerZone || Windows.companionZoneFor(last.zone || last.side) || "right"
+            executeLayout(
+              SnapLayout.snapScript(partner.address, address, last.output, partnerZone, {
+                restore: true,
+                ratio: last.ratio || 0.5,
+                companionZone: last.zone || last.side || "left",
+              }),
+              "restore",
+              { address, key, pane, terminal }
+            )
+            return
+          } catch (error) {
+            console.warn("Tile Together could not resnap the restored window:", error)
+          }
+        }
+      }
+      const previous = Hyprland.workspaces.values.find(space => space.id === window.from)
+      const current = Hyprland.focusedMonitor?.activeWorkspace
+      const workspace = previous?.id > 0 ? previous.id : current?.id
+      if (!(workspace > 0)) {
+        errorKey = "status.unavailable"
+        return
+      }
+      restoreWorkspace = workspace
+    }
+    finishWithFocus(address, restoreWorkspace, pane, terminal)
+  }
+
+  function finishWithFocus(address, restoreWorkspace, pane, terminal) {
+    const waitForLayer = mode === "snap" || switchVisible || pickerMapped
+    pendingGesture = mode === "switch" ? switchGesture : 0
+    pendingFocus = address
+    pendingPane = pane || ""
+    pendingTerminal = terminal || ""
+    pendingRestoreWorkspace = restoreWorkspace || 0
+    dismiss()
+    if (waitForLayer) focusFallback.restart()
+    else flushFocus()
+  }
+
+  function flushFocus() {
+    const address = pendingFocus
+    const workspace = pendingRestoreWorkspace
+    const pane = pendingPane
+    const terminal = pendingTerminal
+    pendingTerminal = ""
+    const gesture = pendingGesture
+    pendingGesture = 0
+    pendingPane = ""
+    pendingFocus = ""
+    pendingRestoreWorkspace = 0
+    focusFallback.stop()
+    if (!address || sessionLocked || opened || !row(address)) {
+      if (!opened) herdr.cancel()
+      return
+    }
+    const focusHost = (focusedPane) => {
+      if (!sessionLocked && !opened && row(address)) {
+        rememberTarget(focusedPane ? address + ":" + focusedPane : address)
+        const guard = gesture ? "if not tile_together_accept or not tile_together_accept(" + gesture + ") then return end\n" : ""
+        const coveringWindow = Windows.addressOf(Hyprland.activeToplevel?.address)
+        Quickshell.execDetached(["hyprctl", "eval",
+          guard + Focus.activationScript(address, workspace, gesture && !savedPairs[coveringWindow] ? coveringWindow : "")])
+      }
+    }
+    if (pane) herdr.focusPane(pane, terminal, result => {
+      focusHost(result?.pane?.pane_id === pane && result.pane.focused === true ? pane : "")
+    })
+    else focusHost()
+  }
+
+  function beginSnap(request) {
+    const targetZone = request.zone || request.side || "left"
+    const ratio = Windows.clampSplitRatio(request.ratio)
+    const snap = Object.assign({}, request, {
+      zone: targetZone,
+      side: targetZone,
+      ratio,
+      token: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+    })
+    try {
+      executeLayout(SnapLayout.snapScript(snap.address, "", snap.output, targetZone, snap), "snap-first", snap)
+    } catch (error) {
+      console.warn("Tile Together could not prepare the snap:", error)
+    }
+  }
+
+  function handleSnapEvent(data) {
+    if (data === "community.tile-together:snap-cancel") {
+      edgePreview = null
+      snapBarTarget = null
+      return
+    }
+    const event = Windows.dragEvent(data)
+    if (!event || sessionLocked || opened || busy) return
+    const monitor = Hyprland.monitors.values.find(entry => entry.name === event.output)
+    const eligible = row(event.address)?.canSnap && row(event.address)?.workspace === monitor?.activeWorkspace?.name
+    const monitorInfo = monitor?.lastIpcObject
+    const zone = eligible ? Windows.dragZone(event, monitorInfo) : ""
+    if (zone === "bar" && !event.commit) {
+      snapBarTarget = event
+      return
+    }
+
+    const slot = zone === "bar" ? snapBarLoader.item?.slotAt(event.x, event.y) : null
+    snapBarTarget = null
+    const request = zone === "bar"
+      ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio }) : null)
+      : (zone ? Object.assign({}, event, { zone }) : null)
+    edgePreview = event.commit ? null : request
+    if (event.commit && request) beginSnap(request)
+  }
+
+  function handleArrowEvent(direction) {
+    if (sessionLocked || opened || busy) return
+    const active = Windows.addressOf(Hyprland.activeToplevel?.address)
+    const monitor = Hyprland.focusedMonitor?.name || output
+    if (!monitor) return
+    try {
+      executeLayout(SnapLayout.arrowSnapScript(active, monitor, direction, 0.5), "arrow-snap", { address: active, direction })
+    } catch (error) {
+      console.warn("Tile Together could not arrow-snap window:", error)
+    }
+  }
+
+  function activeWorkspaceGroup() {
+    const monitor = Hyprland.focusedMonitor || (screenForOutput ? Hyprland.monitorFor(screenForOutput) : null)
+    const ws = monitor?.activeWorkspace
+    if (!ws) return null
+    const group = snapGroups[String(ws.id)]
+    if (!group) return null
+    const l = row(group.left)
+    const r = row(group.right)
+    if (!l || !r || l.workspace !== ws.name || r.workspace !== ws.name) return null
+    return { group, monitor: monitor.name, wsId: ws.id }
+  }
+
+  function setSplitRatio(nextRatio) {
+    const info = activeWorkspaceGroup()
+    if (!info || busy || sessionLocked) return
+    const ratio = Windows.clampSplitRatio(nextRatio)
+    try {
+      executeLayout(
+        SnapLayout.adjustSplitScript(info.group.left, info.group.right, info.monitor, ratio, info.group.leftZone, info.group.rightZone),
+        "adjust-split",
+        { wsId: String(info.wsId), ratio }
+      )
+    } catch (error) {
+      console.warn("Tile Together could not resize split:", error)
+    }
+  }
+
+  function adjustSplit(delta) {
+    const info = activeWorkspaceGroup()
+    if (!info) return
+    setSplitRatio((info.group.ratio || 0.5) + delta)
+  }
+
+  function offerCompanions(event) {
+    if (sessionLocked || opened) return
+    const zone = event.zone || event.side || "left"
+    const partnerZone = Windows.companionZoneFor(zone)
+    if (!partnerZone) {
+      if (event.placed) finishWithFocus(event.address)
+      return
+    }
+    const monitor = Hyprland.monitors.values.find(entry => entry.name === event.output)
+    const workspace = monitor?.activeWorkspace
+    if (!workspace || !row(event.address)) return
+    const choices = windowRows.filter(entry => entry.address !== event.address && entry.canSnap
+      && (entry.workspace === workspace.name || (entry.minimized && entry.from === workspace.id)))
+    if (!choices.length) {
+      if (event.placed) finishWithFocus(event.address)
+      return
+    }
+    snapChoice = Object.assign({}, event, { zone, partnerZone })
+    output = event.output
+    addresses = Windows.sortWindows(choices, recent).map(entry => entry.address)
+    selected = addresses[0]
+    errorKey = ""
+    mode = "snap"
+  }
+
+  function chooseCompanion(address) {
+    const choice = snapChoice
+    if (!choice || !addresses.includes(address) || !row(address)?.canSnap) return
+    const zone = choice.zone || choice.side || "left"
+    const partnerZone = choice.partnerZone || Windows.companionZoneFor(zone) || "right"
+    const ratio = Windows.clampSplitRatio(choice.ratio)
+    try {
+      const snap = Object.assign({}, choice, { companion: address, zone, partnerZone, ratio })
+      executeLayout(
+        SnapLayout.snapScript(choice.address, address, choice.output, zone, {
+          ratio,
+          companionZone: partnerZone,
+          token: choice.token,
+        }),
+        "snap-pair",
+        snap
+      )
+    } catch (error) {
+      console.warn("Tile Together could not prepare a snap companion:", error)
+      errorKey = "pair.failed"
+    }
+  }
+
+  function undoSnap() {
+    if (!undoRecord || undoRecord.output !== output || busy || sessionLocked) return
+    executeLayout(SnapLayout.undoScript(undoRecord.token), "undo", undoRecord)
+  }
+
+  function forgetPair(records, address) {
+    if (!records[address]) return
+    delete records[records[address].partner]
+    delete records[address]
+  }
+
+  function rememberPair(snap) {
+    const zone = snap.zone || snap.side || "left"
+    const partnerZone = snap.partnerZone || Windows.companionZoneFor(zone) || "right"
+    const ratio = Windows.clampSplitRatio(snap.ratio)
+
+    const records = Object.assign({}, savedPairs)
+    forgetPair(records, snap.address)
+    forgetPair(records, snap.companion)
+    records[snap.address] = { partner: snap.companion, side: zone, zone, partnerZone, ratio, output: snap.output }
+    records[snap.companion] = { partner: snap.address, side: partnerZone, zone: partnerZone, partnerZone: zone, ratio, output: snap.output }
+    savedPairs = records
+
+    const monitor = Hyprland.monitors.values.find(entry => entry.name === snap.output)
+    const wsId = monitor?.activeWorkspace?.id
+    if (wsId) {
+      const groups = Object.assign({}, snapGroups)
+      const firstIsLeft = Windows.isLeftSide(zone)
+      if ((firstIsLeft && Windows.isRightSide(partnerZone))
+          || (Windows.isRightSide(zone) && Windows.isLeftSide(partnerZone))) {
+        groups[String(wsId)] = {
+          left: firstIsLeft ? snap.address : snap.companion,
+          right: firstIsLeft ? snap.companion : snap.address,
+          leftZone: firstIsLeft ? zone : partnerZone,
+          rightZone: firstIsLeft ? partnerZone : zone,
+          ratio,
+          output: snap.output,
+          workspace: wsId,
+        }
+      } else {
+        delete groups[String(wsId)]
+      }
+      snapGroups = groups
+    }
+  }
+
+  function updateZoneTracking(address, monitorName, zone, ratio) {
+    const nextZones = Object.assign({}, windowZones)
+    if (!zone) {
+      delete nextZones[address]
+      windowZones = nextZones
+      return
+    }
+    nextZones[address] = { output: monitorName, zone, ratio: Windows.clampSplitRatio(ratio) }
+    windowZones = nextZones
+
+    const winRow = row(address)
+    const monitor = Hyprland.monitors.values.find(entry => entry.name === monitorName)
+    const ws = monitor?.activeWorkspace
+    if (!winRow || !ws || winRow.workspace !== ws.name) return
+
+    const partnerZone = Windows.companionZoneFor(zone)
+    if (!partnerZone) return
+    const partnerEntry = windowRows.find(entry => entry.address !== address && entry.workspace === ws.name
+      && nextZones[entry.address]?.zone === partnerZone)
+    if (partnerEntry) {
+      rememberPair({
+        address,
+        companion: partnerEntry.address,
+        zone,
+        partnerZone,
+        ratio: Windows.clampSplitRatio(ratio),
+        output: monitorName,
+      })
+    }
+  }
+
+  function executeLayout(script, operation, context) {
+    applyLayout.operation = operation
+    applyLayout.context = context || null
+    applyLayout.command = ["hyprctl", "eval", script]
+    applyLayout.running = true
+    errorKey = ""
+  }
+
+  function expandSnapPartner(address) {
+    if (busy || opened || sessionLocked) return
+    const last = savedPairs[address]
+    const partner = last?.output ? row(last.partner) : null
+    if (!partner?.floating || partner.minimized) return
+    const monitor = Hyprland.monitors.values.find(entry => entry.name === last.output)
+    const workspace = monitor?.activeWorkspace
+    if (!workspace || workspace.name !== partner.workspace
+        || windowRows.some(entry => entry.workspace === workspace.name && entry.address !== address && entry.address !== partner.address)) return
+    try {
+      executeLayout(
+        SnapLayout.expandScript(partner.address, last.output, workspace.id, last.partnerZone || Windows.opposite(last.side), last.ratio || 0.5),
+        "snap-expand"
+      )
+    } catch (error) {
+      console.warn("Tile Together could not expand the remaining window:", error)
+    }
+  }
+
+  onWindowRowsChanged: {
+    if (!mode) return
+    if (mode === "switch") {
+      switchRows = switchRows.filter(entry => row(entry.address))
+      addresses = switchRows.map(entry => entry.key)
+      if (!addresses.includes(selected)) selected = addresses[0] || ""
+      return
+    }
+    const live = new Set(windowRows.map(entry => entry.address))
+    const remaining = addresses.filter(address => live.has(address))
+    if (remaining.length !== addresses.length) addresses = remaining
+    if (!live.has(selected)) selected = addresses[0] || ""
+    if (mode === "snap" && (!live.has(snapChoice?.address) || !remaining.length)) dismiss()
+  }
+
+  onSessionLockedChanged: if (sessionLocked) dismiss()
+
+  onModeChanged: {
+    switchVisible = false
+    if (mode === "switch") revealSwitch.restart()
+    else revealSwitch.stop()
+  }
+
+  Connections {
+    target: Hyprland
+    function onActiveToplevelChanged() {
+      const address = Windows.addressOf(Hyprland.activeToplevel?.address)
+      root.rememberActive(address)
+      if (root.row(address)?.app !== "org.omarchy.herdr") root.rememberTarget(address)
+    }
+    function onRawEvent(event) {
+      if (event.name === "custom") {
+        const input = /^community\.tile-together:(next|previous|commit|switch-cancel):([1-9]\d{0,8})$/.exec(event.data)
+        if (input) {
+          const gesture = Number(input[2])
+          if (input[1] === "commit") root.releaseAlt(gesture)
+          else if (input[1] === "switch-cancel") root.cancelSwitch(gesture)
+          else root.step(input[1] === "next" ? 1 : -1, gesture)
+          return
+        }
+        switch (event.data) {
+        case "community.tile-together:undo-clear": root.undoRecord = null; break
+        default: {
+          const arrowDir = Windows.arrowEvent(event.data)
+          if (arrowDir) {
+            root.handleArrowEvent(arrowDir)
+            break
+          }
+          const ratioDir = Windows.ratioEvent(event.data)
+          if (ratioDir) {
+            root.adjustSplit(ratioDir === "grow" ? 0.05 : -0.05)
+            break
+          }
+          if (event.data.startsWith("community.tile-together:zone-clear:")) {
+            const addr = Windows.addressOf(event.data.slice("community.tile-together:zone-clear:".length))
+            if (addr) root.updateZoneTracking(addr, "", "", 0.5)
+            break
+          }
+          if (event.data.startsWith("community.tile-together:zone:")) {
+            const parts = event.data.split(":")
+            if (parts.length >= 6) {
+              root.updateZoneTracking(Windows.addressOf(parts[2]), parts[3], parts[4], Number(parts[5]))
+            }
+            break
+          }
+          const record = Windows.undoEvent(event.data)
+          if (record) root.undoRecord = record
+          else root.handleSnapEvent(event.data)
+          break
+        }
+        }
+        return
+      }
+      if (event.data === "omarchy-tile-together") {
+        if (event.name === "openlayer") root.pickerMapped = true
+        if (event.name === "closelayer") {
+          root.pickerMapped = false
+          if (root.pendingFocus) Qt.callLater(root.flushFocus)
+        }
+        return
+      }
+      if (event.name === "movewindowv2" && event.data.endsWith(",special:minimized")) {
+        const parked = Windows.addressOf(event.data.split(",")[0])
+        if (root.savedPairs[parked]?.output) Qt.callLater(function() { root.expandSnapPartner(parked) })
+        return
+      }
+      if (event.name !== "closewindow") return
+      const address = Windows.addressOf(event.data)
+      if (root.windowZones[address]) root.updateZoneTracking(address, "", "", 0.5)
+      if (!root.savedPairs[address]) return
+      const previous = Object.assign({}, root.savedPairs)
+      root.forgetPair(previous, address)
+      root.savedPairs = previous
+    }
+  }
+
+  HerdrBridge { id: herdr }
+
+  Process {
+    id: applyLayout
+    property string operation: ""
+    property var context: null
+    stdout: StdioCollector { id: reply }
+    stderr: StdioCollector { id: diagnostics }
+    onExited: function(exitCode) {
+      const result = reply.text.trim()
+      if (exitCode === 0 && result === "ok") {
+        if (operation === "snap-expand" || operation === "arrow-snap") return
+        if (operation === "adjust-split") {
+          if (context?.wsId && root.snapGroups[context.wsId]) {
+            const groups = Object.assign({}, root.snapGroups)
+            const group = Object.assign({}, groups[context.wsId], { ratio: context.ratio })
+            groups[context.wsId] = group
+            root.snapGroups = groups
+            const pairs = Object.assign({}, root.savedPairs)
+            if (pairs[group.left]?.partner === group.right && pairs[group.right]?.partner === group.left) {
+              pairs[group.left] = Object.assign({}, pairs[group.left], { ratio: context.ratio })
+              pairs[group.right] = Object.assign({}, pairs[group.right], { ratio: context.ratio })
+              root.savedPairs = pairs
+            }
+          }
+          return
+        }
+        if (operation === "snap-first") {
+          root.offerCompanions(Object.assign({}, context, { placed: true }))
+          return
+        }
+        if (operation === "undo") {
+          root.undoRecord = null
+          const records = Object.assign({}, root.savedPairs)
+          for (const participant of context.participants) root.forgetPair(records, participant)
+          root.savedPairs = records
+          root.dismiss()
+          return
+        }
+        if (operation === "snap-pair") root.rememberPair(context)
+        root.finishWithFocus(context.address, 0, context.pane, context.terminal)
+      } else {
+        const detail = result + " " + diagnostics.text.trim()
+        console.warn("Tile Together layout:", detail)
+        if (operation === "restore") {
+          const key = context.key
+          Qt.callLater(function() { if (root.opened) root.activate(key, true) })
+        } else if (operation === "snap-first" && detail.includes("maximized")) {
+          root.offerCompanions(context)
+        } else if (operation === "undo") {
+          root.undoRecord = null
+          root.errorKey = "snap.undoUnavailable"
+        } else if (operation !== "snap-first" && operation !== "snap-expand" && operation !== "arrow-snap") {
+          root.errorKey = "pair.failed"
+        }
+      }
+    }
+  }
+
+  Timer {
+    id: revealSwitch
+    interval: 90
+    onTriggered: root.switchVisible = root.mode === "switch"
+  }
+
+  Timer {
+    id: focusFallback
+    interval: 160
+    onTriggered: root.flushFocus()
+  }
+
+  Loader {
+    active: (root.mode === "snap" || root.switchVisible) && !root.sessionLocked
+    sourceComponent: OverviewPanel { controller: root }
+  }
+
+  Loader {
+    id: snapBarLoader
+    active: root.snapBarTarget !== null && !root.sessionLocked
+    sourceComponent: SnapLayoutsBar {
+      target: root.snapBarTarget
+      onHoveredSlotChanged: {
+        if (!root.snapBarTarget) return
+        root.edgePreview = hoveredSlot
+          ? { address: root.snapBarTarget.address, output: root.snapBarTarget.output, zone: hoveredSlot.zone, ratio: hoveredSlot.ratio }
+          : null
+      }
+    }
+  }
+
+  Loader {
+    active: root.edgePreview !== null && !root.sessionLocked
+    sourceComponent: SnapPreview { target: root.edgePreview }
+  }
+}
