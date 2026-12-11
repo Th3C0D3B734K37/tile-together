@@ -23,9 +23,9 @@ const SNAP_LAYOUTS = [
   {
     id: "left-two-right",
     slots: [
-      { zone: "left", ratio: 0.5, x: 0, y: 0, w: 0.5, h: 1 },
-      { zone: "top-right", ratio: 0.5, x: 0.5, y: 0, w: 0.5, h: 0.5 },
-      { zone: "bottom-right", ratio: 0.5, x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
+      { zone: "left", ratio: 0.5, x: 0, y: 0, w: 0.5, h: 1, companionZone: "top-right" },
+      { zone: "top-right", ratio: 0.5, x: 0.5, y: 0, w: 0.5, h: 0.5, companionZone: "left" },
+      { zone: "bottom-right", ratio: 0.5, x: 0.5, y: 0.5, w: 0.5, h: 0.5, companionZone: "left" },
     ],
   },
   {

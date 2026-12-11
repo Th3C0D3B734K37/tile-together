@@ -318,7 +318,7 @@ Item {
     const slot = zone === "bar" ? snapBarLoader.item?.slotAt(event.x, event.y) : null
     snapBarTarget = null
     const request = zone === "bar"
-      ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio }) : null)
+      ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio, companionZone: slot.companionZone || "" }) : null)
       : (zone ? Object.assign({}, event, { zone }) : null)
     edgePreview = event.commit ? null : request
     if (event.commit && request) beginSnap(request)
@@ -372,7 +372,7 @@ Item {
   function offerCompanions(event) {
     if (sessionLocked || opened) return
     const zone = event.zone || event.side || "left"
-    const partnerZone = Windows.companionZoneFor(zone)
+    const partnerZone = event.companionZone || Windows.companionZoneFor(zone)
     if (!partnerZone) {
       if (event.placed) finishWithFocus(event.address)
       return

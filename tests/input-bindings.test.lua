@@ -62,4 +62,10 @@ assert(snapkeys[4].kind == "rebind" and snapkeys[4].chord == "SUPER + DOWN" and 
 assert(snapkeys[5].kind == "bind" and snapkeys[5].chord == "SUPER + code:34" and snapkeys[5].event == "community.tile-together:ratio:shrink")
 assert(snapkeys[6].kind == "bind" and snapkeys[6].chord == "SUPER + code:35" and snapkeys[6].event == "community.tile-together:ratio:grow")
 
-print("ok - both Alt keys, scoped cancellation, and optional snap keys")
+local seamkeys = fixture()
+dofile("hypr/seam-keys.lua")
+assert(#seamkeys == 2)
+assert(seamkeys[1].kind == "bind" and seamkeys[1].chord == "SUPER + code:34" and seamkeys[1].event == "community.tile-together:ratio:shrink")
+assert(seamkeys[2].kind == "bind" and seamkeys[2].chord == "SUPER + code:35" and seamkeys[2].event == "community.tile-together:ratio:grow")
+
+print("ok - both Alt keys, scoped cancellation, seam keys, and optional snap keys")

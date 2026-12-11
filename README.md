@@ -13,7 +13,7 @@ The tested target is Omarchy 4.6 with Hyprland 0.57.2 and Herdr TUI 0.9.5. The a
 
 ## Components
 
-The Quickshell overlay uses `hypr/alt-tab.lua` for the switcher and the optional `hypr/snap-keys.lua` for keyboard snap controls. A small native observer publishes Hyprland's real drag motion and release. It requires headers matching the running compositor and refuses to load when its build hash differs.
+The Quickshell overlay uses `hypr/alt-tab.lua` for the switcher, optional `hypr/seam-keys.lua` (`Super + [` / `]`) for split-seam resizing, and optional `hypr/snap-keys.lua` for full keyboard snap controls. A small native observer publishes Hyprland's real drag motion and release. It requires headers matching the running compositor and refuses to load when its build hash differs.
 
 Build the observer from the source directory with a C++23 compiler and the target Hyprland headers.
 

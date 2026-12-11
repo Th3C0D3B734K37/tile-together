@@ -35,5 +35,10 @@ PanelWindow {
     border.color: Commons.Color.accent
     border.width: 2
     radius: Commons.Style.cornerRadius
+
+    Behavior on x { NumberAnimation { duration: Commons.Style.duration(110); easing.type: Easing.OutCubic } }
+    Behavior on y { NumberAnimation { duration: Commons.Style.duration(110); easing.type: Easing.OutCubic } }
+    Behavior on width { NumberAnimation { duration: Commons.Style.duration(110); easing.type: Easing.OutCubic } }
+    Behavior on height { NumberAnimation { duration: Commons.Style.duration(110); easing.type: Easing.OutCubic } }
   }
 }

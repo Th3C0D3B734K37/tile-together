@@ -245,8 +245,8 @@ local function place_float(window, monitor, zone, ratio)
         "A selected window did not reach its snap zone")
     local wx, wy, ww, wh = work_area(monitor)
     local pos, sz = window.at, window.size
-    require_value(pos.x >= wx and pos.y - th >= wy
-        and pos.x + sz.x <= wx + ww and pos.y + sz.y <= wy + wh,
+    require_value(pos.x >= wx - 4 and pos.y - th >= wy - 4
+        and pos.x + sz.x <= wx + ww + 4 and pos.y + sz.y <= wy + wh + 4,
         "A selected window did not fit its work area")
 end
 

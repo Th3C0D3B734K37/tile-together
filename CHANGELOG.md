@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+- Added a 4px rounding tolerance to `work_area` validation in `SnapLayout.js` for fractional display scaling.
+- Preserved the `left-two-right` (`50 / 25+25`) Snap Layouts bar companion slot (`top-right`).
+- Polished `SnapLayoutsBar.qml` (active zone + split percentage label, animated borders), `SnapPreview.qml` (smooth geometry glide), and `OverviewPanel.qml` (Snap Assist target zone header and Herdr pane badges).
+- Added standalone `hypr/seam-keys.lua` (`Super + [` / `Super + ]`) for split-seam resizing without overriding stock arrow keys, lowered `HerdrBridge.qml` list timeout to 80ms, and trimmed unused `i18n/en.json` keys.
+
 ## 0.5.3 candidate
 
 - Keep native fullscreen with its original window when switching and restore it on return.

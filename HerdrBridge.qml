@@ -13,17 +13,18 @@ Item {
   property string request: ""
   property var callback: null
 
-  function send(method, params, done) {
+  function send(method, params, done, timeoutMs) {
     cancel()
     requestId = "tile-together:" + (++sequence)
     request = JSON.stringify({ id: requestId, method, params }) + "\n"
     callback = done
+    deadline.interval = timeoutMs || 120
     deadline.restart()
     socket.connected = true
   }
 
   function listPanes(done) {
-    send("pane.list", {}, done)
+    send("pane.list", {}, done, 80)
   }
 
   function focusPane(pane, terminal, done) {

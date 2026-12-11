@@ -104,6 +104,18 @@ PanelWindow {
         anchors.margins: 2 * panel.spacing
         spacing: panel.spacing
 
+        OverviewText {
+          Layout.fillWidth: true
+          visible: panel.choosing
+          font.pixelSize: Commons.Style.font.small
+          font.bold: true
+          color: Commons.Color.accent
+          text: {
+            const partnerZone = panel.controller.snapChoice?.partnerZone || "right"
+            return strings.t("snap.assistTitle").arg(strings.t("snap.zone." + partnerZone))
+          }
+        }
+
         GridView {
           id: grid
           Layout.fillWidth: true
@@ -112,7 +124,7 @@ PanelWindow {
           Layout.preferredHeight: Math.min(3, Math.max(1, Math.ceil(count / columns))) * cellHeight
           readonly property int columns: Math.max(1, Math.floor(width / Commons.Style.space(192)))
           cellWidth: width / columns
-          cellHeight: Commons.Style.space(123)
+          cellHeight: Commons.Style.space(126)
           clip: true
           boundsBehavior: Flickable.StopAtBounds
           model: panel.controller.addresses
@@ -124,7 +136,7 @@ PanelWindow {
           OverviewText {
             anchors.centerIn: parent
             visible: grid.count === 0
-            text: strings.t(panel.choosing ? "snap.empty" : "overview.empty")
+            text: strings.t("snap.empty")
           }
 
           delegate: Item {
@@ -144,6 +156,13 @@ PanelWindow {
               border.width: tile.chosen ? 2 : 1
               border.color: Commons.Util.alpha(Commons.Color.accent, tile.chosen ? 0.95 : 0.24)
               color: tile.chosen ? Commons.Util.alpha(Commons.Color.accent, 0.17) : Commons.Style.normalFill
+
+              Behavior on color {
+                ColorAnimation { duration: Commons.Style.duration(90); easing.type: Easing.OutCubic }
+              }
+              Behavior on border.color {
+                ColorAnimation { duration: Commons.Style.duration(90); easing.type: Easing.OutCubic }
+              }
 
               ColumnLayout {
                 anchors.fill: parent
@@ -187,9 +206,10 @@ PanelWindow {
 
                       OverviewText {
                         anchors.centerIn: parent
-                        text: "▣"
+                        text: tile.entry?.pane ? "" : "▣"
                         font.pixelSize: Commons.Style.space(26)
-                        opacity: 0.7
+                        opacity: 0.78
+                        color: tile.entry?.pane ? Commons.Color.accent : Commons.Color.popups.text
                         visible: !capture.hasContent && appIcon.status !== Image.Ready
                       }
 
@@ -204,18 +224,41 @@ PanelWindow {
                       }
 
                       Rectangle {
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        anchors.margins: Commons.Style.space(4)
+                        visible: !!tile.entry?.pane
+                        width: paneBadgeLabel.implicitWidth + Commons.Style.space(8)
+                        height: paneBadgeLabel.implicitHeight + Commons.Style.space(3)
+                        radius: Commons.Style.space(3)
+                        color: Commons.Color.popups.background
+                        border.color: Commons.Util.alpha(Commons.Color.accent, 0.65)
+                        border.width: 1
+
+                        OverviewText {
+                          id: paneBadgeLabel
+                          anchors.centerIn: parent
+                          font.pixelSize: Commons.Style.font.small
+                          color: Commons.Color.accent
+                          text: strings.t("window.herdrBadge").arg(tile.entry?.pane || "")
+                        }
+                      }
+
+                      Rectangle {
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         anchors.margins: Commons.Style.space(4)
                         visible: tile.entry?.minimized === true
                         width: minimizedLabel.implicitWidth + Commons.Style.space(10)
                         height: minimizedLabel.implicitHeight + Commons.Style.space(4)
+                        radius: Commons.Style.space(3)
                         color: Commons.Color.popups.background
                         border.color: Commons.Color.popups.border
 
                         OverviewText {
                           id: minimizedLabel
                           anchors.centerIn: parent
+                          font.pixelSize: Commons.Style.font.small
                           text: strings.t("window.minimized")
                         }
                       }

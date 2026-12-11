@@ -309,3 +309,19 @@ test('undo preserves a manual move between staging and pairing', () => {
     assert(first.at.x == before_pair)
   `);
 });
+
+test('tolerates minor compositor fractional-scale rounding inside work-area check', () => {
+  runLua(`
+    local orig_dispatch = hl.dispatch
+    hl.dispatch = function(action)
+      local res = orig_dispatch(action)
+      if action.type == "move" and not action.spec.workspace then
+        action.spec.window.at.y = action.spec.window.at.y - 1
+        action.spec.window.size.x = action.spec.window.size.x + 1
+      end
+      return res
+    end
+    ${snapScript('0xa', '', 'DP-1', 'right')}
+    assert(first.floating)
+  `);
+});

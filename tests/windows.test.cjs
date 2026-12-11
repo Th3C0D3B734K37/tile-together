@@ -44,6 +44,7 @@ test('computes snap zones, arrow progression, and layout templates', () => {
   assert.equal(windows.clampSplitRatio(0.9), 0.75)
   assert.equal(windows.clampSplitRatio(0.1), 0.25)
   assert.equal(windows.SNAP_LAYOUTS.length, 4)
+  assert.equal(windows.SNAP_LAYOUTS[2].slots[0].companionZone, 'top-right')
 })
 
 test('maps native pointer drags to work-area zones', () => {
