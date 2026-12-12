@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import qs.Commons as Commons
 import "Windows.js" as Windows
 import "SnapLayout.js" as SnapLayout
 import "Focus.js" as Focus
@@ -39,7 +40,7 @@ Item {
   property int pendingRestoreWorkspace: 0
   property bool pickerMapped: false
   property string errorKey: ""
-  property bool busy: applyLayout.running
+  readonly property bool busy: applyLayout.running || snapSettlement.running
   property bool sessionLocked: shell ? shell.sessionLocked === true : false
 
   readonly property var windowRows: {
@@ -284,6 +285,7 @@ Item {
   function beginSnap(request) {
     const snap = Object.assign({}, request, {
       ratio: Windows.clampSplitRatio(request.ratio),
+      assistZones: Windows.snapCompanionZones(request.zone, request.layoutId),
       token: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
     })
     try {
@@ -313,8 +315,8 @@ Item {
     const slot = zone === "bar" ? snapBarLoader.item?.slotAt(event.x, event.y) : null
     snapBarTarget = null
     const request = zone === "bar"
-      ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio, companionZone: slot.companionZone || "" }) : null)
-      : (zone ? Object.assign({}, event, { zone, cornerAssist: /^(top|bottom)-(left|right)$/.test(zone) }) : null)
+      ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio, layoutId: slot.layoutId }) : null)
+      : (zone ? Object.assign({}, event, { zone }) : null)
     edgePreview = event.commit ? null : request
     if (event.commit && request) beginSnap(request)
   }
@@ -364,22 +366,21 @@ Item {
     setSplitRatio(info.group.ratio + delta)
   }
 
-  function offerCompanions(event) {
+  function offerCompanions(event, plan) {
     if (sessionLocked || opened) return
-    const plan = event.cornerPlan
-    const partnerZone = plan ? plan.zone : event.companionZone || Windows.companionZoneFor(event.zone)
+    const partnerZone = plan.zone
     const monitor = Hyprland.monitors.values.find(entry => entry.name === event.output)
     const workspace = monitor?.activeWorkspace
-    if (!workspace || !row(event.address) || (plan && plan.workspace !== workspace.id)) return
+    if (!workspace || !row(event.address) || plan.workspace !== workspace.id) return
     if (!partnerZone) {
-      if (event.placed) finishWithFocus(event.address)
+      finishWithFocus(event.address)
       return
     }
     const choices = windowRows.filter(entry => entry.address !== event.address && entry.canSnap
-      && !plan?.excluded.includes(entry.address)
+      && !plan.excluded.includes(entry.address)
       && (entry.workspace === workspace.name || (entry.minimized && entry.from === workspace.id)))
     if (!choices.length) {
-      if (event.placed) finishWithFocus(event.address)
+      finishWithFocus(event.address)
       return
     }
     snapChoice = Object.assign({}, event, { partnerZone })
@@ -399,7 +400,7 @@ Item {
           ratio: choice.ratio,
           companionZone: choice.partnerZone,
           token: choice.token,
-          cornerAssist: !!choice.cornerPlan,
+          assistZones: choice.assistZones,
         }),
         "snap-pair",
         Object.assign({}, choice, { companion: address })
@@ -487,8 +488,28 @@ Item {
     applyLayout.operation = operation
     applyLayout.context = context || null
     applyLayout.command = ["hyprctl", "eval", script]
+    if (context?.assistZones) snapSettlement.restart()
     applyLayout.running = true
     errorKey = ""
+  }
+
+  function finishSnap(result) {
+    const context = applyLayout.context
+    if (!snapSettlement.running || context?.token !== result.token) return
+    snapSettlement.stop()
+    if (result.status !== "ok") {
+      const key = result.status === "fit" ? "snap.slotTooSmall" : "pair.failed"
+      if (mode === "snap") errorKey = key
+      else if (result.status === "fit" && !sessionLocked)
+        Quickshell.execDetached(["notify-send", "--app-name=Tile Together", "Tile Together", strings.t(key)])
+      return
+    }
+    if (applyLayout.operation === "snap-first") {
+      offerCompanions(context, result)
+    } else if (mode === "snap") {
+      rememberPair(context)
+      finishWithFocus(context.address)
+    }
   }
 
   function expandSnapPartner(address) {
@@ -580,10 +601,9 @@ Item {
             root.undoRecord = record
             break
           }
-          const cornerPlan = Windows.cornerAssistEvent(event.data)
-          if (cornerPlan) {
-            if (applyLayout.operation === "snap-first" && applyLayout.context?.token === cornerPlan.token)
-              root.offerCompanions(Object.assign({}, applyLayout.context, { placed: true, cornerPlan }))
+          const snapResult = Windows.snapResultEvent(event.data)
+          if (snapResult) {
+            root.finishSnap(snapResult)
             break
           }
           root.handleSnapEvent(event.data)
@@ -618,6 +638,7 @@ Item {
   }
 
   HerdrBridge { id: herdr }
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   Process {
     id: applyLayout
@@ -628,6 +649,7 @@ Item {
     onExited: function(exitCode) {
       const result = reply.text.trim()
       if (exitCode === 0 && result === "ok") {
+        if (context?.assistZones) return
         if (operation === "snap-expand" || operation === "arrow-snap") return
         if (operation === "adjust-split") {
           if (context?.wsId && root.snapGroups[context.wsId]) {
@@ -644,10 +666,6 @@ Item {
           }
           return
         }
-        if (operation === "snap-first") {
-          if (!context.cornerAssist) root.offerCompanions(Object.assign({}, context, { placed: true }))
-          return
-        }
         if (operation === "undo") {
           root.undoRecord = null
           const records = Object.assign({}, root.savedPairs)
@@ -656,16 +674,14 @@ Item {
           root.dismiss()
           return
         }
-        if (operation === "snap-pair") root.rememberPair(context)
         root.finishWithFocus(context.address, 0, context.pane, context.terminal)
       } else {
+        snapSettlement.stop()
         const detail = result + " " + diagnostics.text.trim()
         console.warn("Tile Together layout:", detail)
         if (operation === "restore") {
           const key = context.key
           Qt.callLater(function() { if (root.opened) root.activate(key, true) })
-        } else if (operation === "snap-first" && detail.includes("maximized")) {
-          root.offerCompanions(context)
         } else if (operation === "undo") {
           root.undoRecord = null
           root.errorKey = "snap.undoUnavailable"
@@ -673,6 +689,15 @@ Item {
           root.errorKey = "pair.failed"
         }
       }
+    }
+  }
+
+  Timer {
+    id: snapSettlement
+    interval: 1500
+    onTriggered: {
+      console.warn("Tile Together: Snap placement was not confirmed.")
+      if (root.mode === "snap") root.errorKey = "pair.failed"
     }
   }
 

@@ -7,6 +7,7 @@
   "pair.failed": "The layout could not be applied.",
   "snap.empty": "No eligible windows",
   "snap.skip": "Skip",
+  "snap.slotTooSmall": "This window needs more room to snap.",
   "snap.assistTitle": "Snap Assist · %1",
   "snap.barTitle": "Snap Layouts",
   "snap.zone.left": "Left Half",

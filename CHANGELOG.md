@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.6
+
+- Check which slots are occupied when dropping on a Snap Layouts card or a screen edge. Keep the existing snapped windows in place and skip Snap Assist when the layout has no free companion slot.
+- Verify floating window geometry after Hyprland applies client size limits. If a window outgrows its slot, restore its floating geometry within the usable work area on the same display.
+- Use Omarchy’s supported small-text style for the layout picker and window labels. Clarify setup and work-area testing in the documentation.
+
 ## 0.5.5
 
 - Keep already snapped windows in place during corner Snap Assist. Offer the other quarter in the same column when the usual companion slot is occupied, and dismiss the preview when the dragged window closes.

@@ -107,7 +107,7 @@ PanelWindow {
         OverviewText {
           Layout.fillWidth: true
           visible: panel.choosing
-          font.pixelSize: Commons.Style.font.small
+          font.pixelSize: Commons.Style.font.bodySmall
           font.bold: true
           color: Commons.Color.accent
           text: {
@@ -238,7 +238,7 @@ PanelWindow {
                         OverviewText {
                           id: paneBadgeLabel
                           anchors.centerIn: parent
-                          font.pixelSize: Commons.Style.font.small
+                          font.pixelSize: Commons.Style.font.bodySmall
                           color: Commons.Color.accent
                           text: strings.t("window.herdrBadge").arg(tile.entry?.pane || "")
                         }
@@ -258,7 +258,7 @@ PanelWindow {
                         OverviewText {
                           id: minimizedLabel
                           anchors.centerIn: parent
-                          font.pixelSize: Commons.Style.font.small
+                          font.pixelSize: Commons.Style.font.bodySmall
                           text: strings.t("window.minimized")
                         }
                       }

@@ -1,6 +1,14 @@
 # Verification
 
-Tile Together 0.5.1 was exercised in an isolated Wayland session with Omarchy 4.6, Hyprland 0.57.2, Quickshell, Foot and Herdr TUI 0.9.5. The session used a 1920×1080 output with Omarchy’s 26-pixel top bar and 30-pixel titlebars. The test bus had service activation disabled.
+The desktop checks use an isolated Wayland session with Omarchy 4.6, Hyprland 0.57.2, Quickshell, Foot and Herdr TUI 0.9.5. The session uses a 1920×1080 output with Omarchy’s 26-pixel top bar and 30-pixel titlebars. The test bus has service activation disabled.
+
+## 0.5.6 work-area checks
+
+- Place a wide window on the left and a second in the bottom-right quarter. Drop a third onto the top-right slot of the three-slot card in Snap Layouts. The left and bottom-right windows should keep their geometry, and Snap Assist should stay closed.
+- Use a floating app with a minimum height greater than a quarter of the work area. Drop it in a lower corner and wait for the app’s size to settle. Its frame should remain visible inside the work area and the slot should remain unassigned. Then drop it onto a full-height half and confirm that the usual companion picker still works.
+- Open the switcher and the layout bar. Check the shell log for missing font-size values and confirm that the overlays respect the top panel.
+
+The 0.5.6 checks used a Wayland Electron test app with a 600-pixel minimum height. On 0.5.5, the client’s frame extended below the display after placement. With 0.5.6, the floating window was restored inside the work area and the same client fit into a full-height half.
 
 ## 0.5.5 regressions
 

@@ -13,7 +13,7 @@ Run `omarchy plugin validate .` on an Omarchy system. For input, focus, and wind
 
 ## Report a bug
 
-Include the Tile Together, Omarchy, and Hyprland versions, the workspace mode, and whether you loaded any optional bindings. For geometry problems, add the monitor resolution and scale, whether there was a maximized window, and the shortest steps to reproduce the issue. Use test windows in screenshots and remove personal window titles from logs.
+Include the Tile Together, Omarchy, and Hyprland versions, the workspace mode, and any optional bindings you loaded. For geometry problems, include your display size, scale, bar location, the chosen snap slot, the app that failed to fit, and any occupied slots or maximized windows. Include the shortest steps to reproduce the issue. Use test windows in screenshots and remove personal window titles from logs.
 
 ## Submit a change
 

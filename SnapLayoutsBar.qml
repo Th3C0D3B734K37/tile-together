@@ -53,7 +53,6 @@ PanelWindow {
               slotIndex: j,
               zone: s.zone,
               ratio: s.ratio,
-              companionZone: s.companionZone || "",
             }
           }
         }
@@ -109,7 +108,7 @@ PanelWindow {
 
         OverviewText {
           text: strings.t("snap.barTitle")
-          font.pixelSize: Commons.Style.font.small
+          font.pixelSize: Commons.Style.font.bodySmall
           font.bold: true
           opacity: 0.85
         }
@@ -119,7 +118,7 @@ PanelWindow {
         OverviewText {
           visible: barWindow.hoveredSlot !== null
           text: barWindow.activeSlotLabel()
-          font.pixelSize: Commons.Style.font.small
+          font.pixelSize: Commons.Style.font.bodySmall
           font.bold: true
           color: Commons.Color.accent
         }

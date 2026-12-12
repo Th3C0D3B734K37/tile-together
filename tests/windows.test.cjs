@@ -85,14 +85,17 @@ test('accepts optional arrow, ratio, and undo events with safe IDs', () => {
   assert.equal(windows.undoEvent('community.tile-together:undo:try-1:DP-1:0:0xa'), null)
 })
 
-test('parses a corner assist result, including a layout with no free slot', () => {
-  const prefix = 'community.tile-together:corner-assist:corner-test:1:'
-  assert.deepEqual(windows.cornerAssistEvent(prefix + 'bottom-right:0xa,0xb'), {
-    token: 'corner-test', workspace: 1, zone: 'bottom-right', excluded: ['0xa', '0xb'],
+test('parses a snap result, including a layout with no free slot or a failed fit', () => {
+  const prefix = 'community.tile-together:snap-result:corner-test:1:'
+  assert.deepEqual(windows.snapResultEvent(prefix + 'ok:bottom-right:0xa,0xb'), {
+    token: 'corner-test', workspace: 1, status: 'ok', zone: 'bottom-right', excluded: ['0xa', '0xb'],
   })
-  assert.deepEqual(windows.cornerAssistEvent(prefix + ':'), {
-    token: 'corner-test', workspace: 1, zone: '', excluded: [],
+  assert.deepEqual(windows.snapResultEvent(prefix + 'ok::'), {
+    token: 'corner-test', workspace: 1, status: 'ok', zone: '', excluded: [],
   })
-  assert.equal(windows.cornerAssistEvent(prefix + 'left:0xa'), null)
-  assert.equal(windows.cornerAssistEvent(prefix + 'top-left:invalid'), null)
+  assert.equal(windows.snapResultEvent(prefix + 'fit::').status, 'fit')
+  assert.equal(windows.snapResultEvent(prefix + 'ok:unknown:0xa'), null)
+  assert.equal(windows.snapResultEvent(prefix + 'ok:top-left:invalid'), null)
+  assert.deepEqual(windows.snapCompanionZones('top-right', 'left-two-right'), ['left', 'bottom-right'])
+  assert.deepEqual(windows.snapCompanionZones('top-right'), ['top-left', 'bottom-right'])
 })

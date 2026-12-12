@@ -188,7 +188,7 @@ local function work_area(monitor)
     return wx, wy, ww, wh, seam_x, seam_y
 end
 
-local function box(monitor, zone, title_h, ratio)
+local function box(monitor, zone, title_h, ratio, allow_small)
     local wx, wy, ww, wh, seam_x, seam_y = work_area(monitor)
     local split = math.max(0.25, math.min(0.75, tonumber(ratio) or 0.5))
     local mid_x = math.floor(wx + ww * split)
@@ -225,7 +225,7 @@ local function box(monitor, zone, title_h, ratio)
 
     y = y + title_h
     h = h - title_h
-    require_value(w >= 100 and h >= 80, "The available area is too small")
+    require_value(allow_small or (w >= 100 and h >= 80), "The available area is too small")
     return x, y, w, h
 end
 
@@ -235,11 +235,13 @@ local function matches_geometry(window, x, y, width, height)
         and math.abs(sz.x - width) <= 4 and math.abs(sz.y - height) <= 4
 end
 
-local function corner_companion(first, monitor, workspace, preferred, alternate, ratio)
-    local preferred_free, alternate_free = true, true
+local function snap_companion(first, monitor, workspace, zones, ratio)
     local settled = {}
-    local px, py, pw, ph = box(monitor, preferred, 0, ratio)
-    local ax, ay, aw, ah = box(monitor, alternate, 0, ratio)
+    local available = {}
+    for _, zone in ipairs(zones) do
+        local x, y, w, h = box(monitor, zone, 0, ratio, true)
+        if w >= 100 and h >= 80 then available[zone] = {x, y, w, h} end
+    end
     local function overlaps(x, y, w, h, zx, zy, zw, zh)
         return math.min(x + w, zx + zw) - math.max(x, zx) > 4
             and math.min(y + h, zy + zh) - math.max(y, zy) > 4
@@ -251,22 +253,29 @@ local function corner_companion(first, monitor, workspace, preferred, alternate,
             local placed = saved and saved.identity == window.stable_id and saved.workspace == workspace
                 and saved.monitor == monitor.name and matches_geometry(window, table.unpack(saved.after))
             if not placed then
-                for _, zone in ipairs({"left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right", "maximize"}) do
-                    if matches_geometry(window, box(monitor, zone, th, ratio)) then
-                        placed = true
-                        break
+                for _, candidate_ratio in ipairs({ratio, 0.5, 0.65}) do
+                    for _, zone in ipairs({"left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right", "maximize"}) do
+                        if matches_geometry(window, box(monitor, zone, th, candidate_ratio, true)) then
+                            placed = true
+                            break
+                        end
                     end
+                    if placed then break end
                 end
             end
             if placed then
                 settled[window.address] = true
                 local x, y, w, h = window.at.x, window.at.y - th, window.size.x, window.size.y + th
-                if overlaps(x, y, w, h, px, py, pw, ph) then preferred_free = false end
-                if overlaps(x, y, w, h, ax, ay, aw, ah) then alternate_free = false end
+                for zone, slot in pairs(available) do
+                    if overlaps(x, y, w, h, table.unpack(slot)) then available[zone] = nil end
+                end
             end
         end
     end
-    return preferred_free and preferred or alternate_free and alternate or "", settled
+    for _, zone in ipairs(zones) do
+        if available[zone] then return zone, settled end
+    end
+    return "", settled
 end
 
 local function place_float(window, monitor, zone, ratio)
@@ -288,6 +297,7 @@ local function snapshot(window)
     local mode = window.fullscreen or 0
     return {
         window = window, workspace = workspace_name(window.workspace), floating = window.floating,
+        identity = window.stable_id,
         x = window.at.x, y = window.at.y, width = window.size.x, height = window.size.y,
         mode = mode, client = window.fullscreen_client or mode,
     }
@@ -366,6 +376,37 @@ local function restore(state)
     end
 end
 
+local function restore_visible(state, monitor)
+    restore(state)
+    local window = state.window
+    if not state.floating or state.mode ~= 0 or state.workspace ~= workspace_name(monitor.active_workspace) then return end
+    local wx, wy, ww, wh = work_area(monitor)
+    local th = title_height(window)
+    local width = math.min(state.width, ww)
+    local height = math.min(state.height, wh - th)
+    local x = math.max(wx, math.min(state.x, wx + ww - width))
+    local y = math.max(wy + th, math.min(state.y, wy + wh - height))
+    if x ~= state.x or y ~= state.y or width ~= state.width or height ~= state.height then
+        geometry(window, x, y, width, height)
+    end
+end
+
+local function verify_slot(expected)
+    local window = expected.window
+    if not window.mapped or window.stable_id ~= expected.identity or not window.floating
+        or not window.workspace or workspace_name(window.workspace) ~= expected.workspace or window.fullscreen ~= 0 then
+        return "changed"
+    end
+    if matches_geometry(window, expected.x, expected.y, expected.width, expected.height) then return "ok" end
+    local function same_axis(at, size, target_at, target_size)
+        return math.abs(at - target_at) <= 4 or math.abs(at + (size - target_size) / 2 - target_at) <= 4
+    end
+    -- Hyprland may center the final client size in the requested rectangle.
+    if same_axis(window.at.x, window.size.x, expected.x, expected.width)
+        and same_axis(window.at.y, window.size.y, expected.y, expected.height) then return "fit" end
+    return "changed"
+end
+
 local function focus(window)
     return hl.dispatch(hl.dsp.focus({window = window}))
 end
@@ -408,9 +449,8 @@ function snapScript(address, companion, monitor, zone, options) {
     var partnerZone = options && options.companionZone ? snapZone(options.companionZone) : companionZoneFor(targetZone);
     var ratio = clampRatio(options && options.ratio);
     var token = options && options.token ? snapToken(options.token) : "";
-    var corner = /^(top|bottom)-(left|right)$/.exec(targetZone);
-    var alternate = options && options.cornerAssist && token && corner
-        ? (corner[1] === "top" ? "bottom-" : "top-") + corner[2] : "";
+    var assist = token && Array.isArray(options.assistZones);
+    var slots = assist ? options.assistZones.map(snapZone).map(function (value) { return '"' + value + '"'; }).join(", ") : "";
     return helpers + `
 local first = get_window("${first}")
 local second = ${second ? 'get_window("' + second + '")' : "nil"}
@@ -435,10 +475,15 @@ for _, window in ipairs(hl.get_workspace_windows(destination)) do
         require_value((window.fullscreen or 0) == 0, "Restore the maximized window before snapping")
     end
 end
-${alternate ? `
-local available, settled = corner_companion(first, monitor, destination, "${companionZoneFor(targetZone)}", "${alternate}", ratio)
+${assist ? `
+local zones = {${slots}}
 if second then
+    local available, settled = snap_companion(first, monitor, destination, zones, ratio)
     require_value(available == opposite and not settled[second.address], "The snapped layout has changed")
+end
+local function emit_result(status, available, excluded)
+    hl.dispatch(hl.dsp.event("community.tile-together:snap-result:${token}:" .. destination .. ":"
+        .. status .. ":" .. (available or "") .. ":" .. (excluded or "")))
 end
 ` : ""}
 
@@ -456,6 +501,11 @@ end
 local first_state = snapshot(first)
 local second_state = second and snapshot(second)
 local old_focus = hl.get_active_window()
+local function rollback(restore_window)
+    if second_state then pcall(restore_window, second_state, monitor) end
+    pcall(restore_window, first_state, monitor)
+    if old_focus and old_focus.mapped then focus(old_focus) end
+end
 local ok, issue = pcall(function()
     clear_maximized(first)
     if second then
@@ -475,33 +525,71 @@ local ok, issue = pcall(function()
     end
 end)
 if not ok then
-    if second_state then pcall(restore, second_state) end
-    pcall(restore, first_state)
-    if old_focus and old_focus.mapped then focus(old_focus) end
+    rollback(${assist ? "restore_visible" : "restore"})
     error(issue, 0)
 end
-if not native then
-    remember_zone(first, monitor, zone, ratio, first_state)
-    if second and opposite ~= "" then
-        remember_zone(second, monitor, opposite, ratio, second_state)
+local function commit()
+    if not native then
+        remember_zone(first, monitor, zone, ratio, first_state)
+        if second and opposite ~= "" then
+            remember_zone(second, monitor, opposite, ratio, second_state)
+        end
     end
-end
-if tile_together_suspended_maxima then
-    tile_together_suspended_maxima[first.address] = nil
-    if second then tile_together_suspended_maxima[second.address] = nil end
-end
-${token ? 'record_undo("' + token + '", monitor, destination, native, first_state, second_state)' : ''}
-${alternate && !second ? `
-local excluded = {}
-for address in pairs(settled) do
-    if #excluded == 32 then
-        available, excluded = "", {}
-        break
+    if tile_together_suspended_maxima then
+        tile_together_suspended_maxima[first.address] = nil
+        if second then tile_together_suspended_maxima[second.address] = nil end
     end
-    excluded[#excluded + 1] = address
+    ${token ? 'record_undo("' + token + '", monitor, destination, native, first_state, second_state)' : ''}
 end
-hl.dispatch(hl.dsp.event("community.tile-together:corner-assist:${token}:" .. destination .. ":" .. available .. ":" .. table.concat(excluded, ",")))
-` : ""}
+
+${assist ? `
+if native then
+    commit()
+    emit_result("ok")
+    return
+end
+
+local expected_first = snapshot(first)
+local expected_second = second and snapshot(second)
+local bounds = output_geometry(monitor)
+-- Client size constraints can change the rectangle after this IPC request ends.
+hl.timer(function()
+    local current = hl.get_monitor("${output}")
+    if not current or output_geometry(current) ~= bounds or not current.active_workspace
+        or workspace_name(current.active_workspace) ~= destination then
+        emit_result("changed")
+        return
+    end
+    local result = verify_slot(expected_first)
+    local companion_result = expected_second and verify_slot(expected_second) or "ok"
+    if result == "changed" or companion_result == "changed" then
+        emit_result("changed")
+        return
+    end
+    if result == "fit" or companion_result == "fit" then
+        if second_state then pcall(restore_visible, second_state, current) end
+        pcall(restore_visible, first_state, current)
+        emit_result("fit")
+        return
+    end
+    if second then
+        commit()
+        emit_result("ok")
+        return
+    end
+    local available, settled = snap_companion(first, current, destination, zones, ratio)
+    local excluded = {}
+    for address in pairs(settled) do
+        if #excluded == 32 then
+            available, excluded = "", {}
+            break
+        end
+        excluded[#excluded + 1] = address
+    end
+    commit()
+    emit_result("ok", available, table.concat(excluded, ","))
+end, {type = "oneshot", timeout = 140})
+` : "commit()"}
 `;
 }
 

@@ -30,8 +30,13 @@ local ignore_move = nil
 local ignore_focus = false
 local last_event
 local split_ratio_arg
+local settle
 
 hl = {
+    timer = function(callback, options)
+        assert(options.type == "oneshot" and options.timeout > 0)
+        settle = callback
+    end,
     plugin = { hyprbars = {} },
     get_window = function(selector)
         for _, window in ipairs(windows) do if selector == "address:" .. window.address then return window end end
@@ -321,20 +326,23 @@ test('tolerates minor compositor fractional-scale rounding inside work-area chec
 });
 
 test('corner assist leaves an occupied half alone and offers the free quarter on the same side', () => {
-  for (const [half, corner, sibling] of [
-    ['left', 'top-right', 'bottom-right'],
-    ['left', 'bottom-right', 'top-right'],
-    ['right', 'top-left', 'bottom-left'],
-    ['right', 'bottom-left', 'top-left'],
+  for (const [half, corner, preferred, sibling] of [
+    ['left', 'top-right', 'top-left', 'bottom-right'],
+    ['left', 'bottom-right', 'bottom-left', 'top-right'],
+    ['right', 'top-left', 'top-right', 'bottom-left'],
+    ['right', 'bottom-left', 'bottom-right', 'top-left'],
   ]) {
+    const options = { token: 'corner-test', assistZones: [preferred, sibling] };
     runLua(`
       second.tags = {"omarchy-titlebar*"}
       do ${snapScript('0xb', '', 'DP-1', half)} end
       local half_x, half_y, half_w, half_h = second.at.x, second.at.y, second.size.x, second.size.y
       tile_together_snap_state = nil
-      do ${snapScript('0xa', '', 'DP-1', corner, { token: 'corner-test', cornerAssist: true })} end
-      assert(last_event == "community.tile-together:corner-assist:corner-test:1:${sibling}:0xb")
-      do ${snapScript('0xa', '0xc', 'DP-1', corner, { token: 'corner-test', cornerAssist: true, companionZone: sibling })} end
+      do ${snapScript('0xa', '', 'DP-1', corner, options)} end
+      settle()
+      assert(last_event == "community.tile-together:snap-result:corner-test:1:ok:${sibling}:0xb")
+      do ${snapScript('0xa', '0xc', 'DP-1', corner, { ...options, companionZone: sibling })} end
+      settle()
       assert(second.at.x == half_x and second.at.y == half_y and second.size.x == half_w and second.size.y == half_h)
       assert(first.at.x == third.at.x and first.size.x == third.size.x)
       assert(first.at.y + first.size.y < third.at.y or third.at.y + third.size.y < first.at.y)
@@ -343,10 +351,11 @@ test('corner assist leaves an occupied half alone and offers the free quarter on
 });
 
 test('corner assist keeps the ordinary two-window suggestion and rechecks occupied slots on selection', () => {
-  const topRight = { token: 'corner-test', cornerAssist: true };
+  const topRight = { token: 'corner-test', assistZones: ['top-left', 'bottom-right'] };
   runLua(`
     do ${snapScript('0xa', '', 'DP-1', 'top-right', topRight)} end
-    assert(last_event == "community.tile-together:corner-assist:corner-test:1:top-left:")
+    settle()
+    assert(last_event == "community.tile-together:snap-result:corner-test:1:ok:top-left:")
     do ${snapScript('0xc', '', 'DP-1', 'left')} end
     local before = action_count
     local ok = pcall(function()
@@ -355,6 +364,36 @@ test('corner assist keeps the ordinary two-window suggestion and rechecks occupi
     assert(not ok and action_count == before)
     do ${snapScript('0xb', '', 'DP-1', 'bottom-right')} end
     do ${snapScript('0xa', '', 'DP-1', 'top-right', topRight)} end
-    assert(last_event:find("corner%-test:1::"))
+    settle()
+    assert(last_event:find("corner%-test:1:ok::"))
+  `);
+});
+
+test('the three-slot layout keeps a wide left window and a filled lower-right slot in place', () => {
+  runLua(`
+    do ${snapScript('0xb', '', 'DP-1', 'left', { ratio: 0.65 })} end
+    do ${snapScript('0xc', '', 'DP-1', 'bottom-right')} end
+    local left_width, lower_y = second.size.x, third.at.y
+    tile_together_snap_state = nil
+    do ${snapScript('0xa', '', 'DP-1', 'top-right', { token: 'layout-test', assistZones: ['left', 'bottom-right'] })} end
+    settle()
+    assert(last_event:find("layout%-test:1:ok::"))
+    assert(last_event:find("0xb") and last_event:find("0xc"))
+    assert(second.size.x == left_width and third.at.y == lower_y)
+  `);
+});
+
+test('a delayed client minimum restores a visible window and suppresses Snap Assist', () => {
+  runLua(`
+    first.tags = {"omarchy-titlebar*"}
+    first.at.y, first.size.y = 700, 600
+    do ${snapScript('0xa', '', 'DP-1', 'bottom-left', {token: 'size-test', assistZones: ['bottom-right', 'top-left']})} end
+    assert(last_event == nil and tile_together_snap_state == nil)
+    first.at.y = first.at.y - (600 - first.size.y) / 2
+    first.size.y = 600
+    settle()
+    assert(last_event == "community.tile-together:snap-result:size-test:1:fit::")
+    assert(first.at.y == 200 and first.size.y == 600)
+    assert(second.at.y == 150 and tile_together_snap_state == nil and tile_together_snap_undo == nil)
   `);
 });

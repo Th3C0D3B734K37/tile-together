@@ -110,6 +110,19 @@ function companionZoneFor(zone) {
   }
 }
 
+function snapCompanionZones(zone, layoutId) {
+  const layout = SNAP_LAYOUTS.find(entry => entry.id === layoutId)
+  const selected = layout?.slots.find(slot => slot.zone === zone)
+  const preferred = selected?.companionZone || companionZoneFor(zone)
+  if (selected) {
+    const others = layout.slots.map(slot => slot.zone).filter(slot => slot !== zone && slot !== preferred)
+    return preferred ? [preferred, ...others] : others
+  }
+  if (!preferred) return []
+  const corner = /^(top|bottom)-(left|right)$/.exec(zone)
+  return corner ? [preferred, (corner[1] === "top" ? "bottom-" : "top-") + corner[2]] : [preferred]
+}
+
 function isLeftSide(zone) {
   return zone === "left" || zone === "top-left" || zone === "bottom-left"
 }
@@ -175,10 +188,11 @@ function ratioEvent(data) {
   return match ? match[1] : ""
 }
 
-function cornerAssistEvent(data) {
-  const match = /^community\.tile-together:corner-assist:([a-z0-9-]{1,48}):([1-9][0-9]{0,9}):((?:top|bottom)-(?:left|right)|):((?:0x[0-9a-f]{1,16}(?:,0x[0-9a-f]{1,16}){0,31})?)$/i.exec(data)
-  return match ? { token: match[1], workspace: Number(match[2]), zone: match[3],
-                   excluded: match[4] ? match[4].split(",").map(addressOf) : [] } : null
+function snapResultEvent(data) {
+  const match = /^community\.tile-together:snap-result:([a-z0-9-]{1,48}):([1-9][0-9]{0,9}):(ok|fit|changed):([a-z-]*):((?:0x[0-9a-f]{1,16}(?:,0x[0-9a-f]{1,16}){0,31})?)$/.exec(data)
+  if (!match || (match[4] && !zoneFraction(match[4]))) return null
+  return { token: match[1], workspace: Number(match[2]), status: match[3], zone: match[4],
+           excluded: match[5] ? match[5].split(",").map(addressOf) : [] }
 }
 
 function undoEvent(data) {
@@ -191,7 +205,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     SNAP_LAYOUTS,
     addressOf, minimizedWorkspace, includeWindow, herdrPanes, isSamePane, originalWorkspace, sortWindows, cycle,
-    clampSplitRatio, companionZoneFor, isLeftSide, isRightSide,
-    zoneFraction, dragEvent, dragZone, arrowEvent, ratioEvent, cornerAssistEvent, undoEvent,
+    clampSplitRatio, companionZoneFor, snapCompanionZones, isLeftSide, isRightSide,
+    zoneFraction, dragEvent, dragZone, arrowEvent, ratioEvent, snapResultEvent, undoEvent,
   }
 }
