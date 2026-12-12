@@ -33,7 +33,7 @@ end
 
 For optional keyboard controls, load `hypr/seam-keys.lua` for `Super + [` and `Super + ]` seam resizing, or load `hypr/snap-keys.lua` for seam resizing and `Super + Arrow` snapping. Choose one file.
 
-For a Git-managed installation, update with `omarchy plugin update community.tile-together`. For a manual installation, update the plugin files from the same revision and keep the compiled observer. From 0.5.5 to 0.5.6, `omarchy-shell shell reloadPlugins` applies the update using the same Alt+Tab bindings and observer binary. If you update Hyprland or replace the observer, rebuild it against matching headers and restart Hyprland to load the new binary. When upgrading from 0.4, remove the older `keybindings.lua` and `edge-snap.lua` loader entries.
+For a Git-managed installation, update with `omarchy plugin update community.tile-together`. For a manual installation, update the plugin files from the same revision and keep the compiled observer. After updating from 0.5.5 to 0.5.6, run `omarchy restart shell` to reload the QML in a fresh shell process. This update uses the same Alt+Tab bindings and observer binary. If you update Hyprland or replace the observer, rebuild it against matching headers and restart Hyprland to load the new binary. When upgrading from 0.4, remove the older `keybindings.lua` and `edge-snap.lua` loader entries.
 
 The overlay resolves the default Herdr socket at `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock`. `TILE_TOGETHER_HERDR_SOCKET` can select a different local socket for a single configured host. With the host missing, more than one possible host, or an unavailable or unsupported socket, the picker uses ordinary window cards.
 
