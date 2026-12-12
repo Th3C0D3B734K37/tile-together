@@ -90,7 +90,6 @@ Item {
 
   Timer {
     id: deadline
-    interval: 200
     onTriggered: bridge.finish(null)
   }
 }

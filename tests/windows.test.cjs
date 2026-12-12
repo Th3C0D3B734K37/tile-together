@@ -33,13 +33,7 @@ test('preserves recent-use order across workspaces with stable fallback', () => 
   assert.equal(windows.cycle(0, 1, 0), -1)
 })
 
-test('computes snap zones, arrow progression, and layout templates', () => {
-  assert.equal(windows.nextArrowZone('', 'left'), 'left')
-  assert.equal(windows.nextArrowZone('left', 'up'), 'top-left')
-  assert.equal(windows.nextArrowZone('left', 'down'), 'bottom-left')
-  assert.equal(windows.nextArrowZone('left', 'right'), 'restore')
-  assert.equal(windows.nextArrowZone('', 'up'), 'maximize')
-  assert.equal(windows.nextArrowZone('maximize', 'down'), 'restore')
+test('computes snap zones and layout templates', () => {
   assert.deepEqual(windows.zoneFraction('top-right', 0.65), { fx: 0.65, fy: 0, fw: 0.35, fh: 0.5 })
   assert.equal(windows.clampSplitRatio(0.9), 0.75)
   assert.equal(windows.clampSplitRatio(0.1), 0.25)
@@ -89,4 +83,16 @@ test('accepts optional arrow, ratio, and undo events with safe IDs', () => {
   assert.deepEqual(windows.undoEvent('community.tile-together:undo:try-1:DP-1:2:0xa:0xb'),
     { token: 'try-1', output: 'DP-1', workspace: 2, participants: ['0xa', '0xb'] })
   assert.equal(windows.undoEvent('community.tile-together:undo:try-1:DP-1:0:0xa'), null)
+})
+
+test('parses a corner assist result, including a layout with no free slot', () => {
+  const prefix = 'community.tile-together:corner-assist:corner-test:1:'
+  assert.deepEqual(windows.cornerAssistEvent(prefix + 'bottom-right:0xa,0xb'), {
+    token: 'corner-test', workspace: 1, zone: 'bottom-right', excluded: ['0xa', '0xb'],
+  })
+  assert.deepEqual(windows.cornerAssistEvent(prefix + ':'), {
+    token: 'corner-test', workspace: 1, zone: '', excluded: [],
+  })
+  assert.equal(windows.cornerAssistEvent(prefix + 'left:0xa'), null)
+  assert.equal(windows.cornerAssistEvent(prefix + 'top-left:invalid'), null)
 })

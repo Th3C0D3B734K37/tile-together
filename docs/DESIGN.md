@@ -4,4 +4,4 @@ The picker uses Hyprland’s window identity and focus history. When one known O
 
 The native observer reads Hyprland’s active move target and publishes position events at most every 16 milliseconds and always publishes the exact release. It neither intercepts pointer events nor assigns geometry. Quickshell resolves those events against the destination monitor’s reserved area and maps it to a visible zone. Companion selection and window changes use the existing validated placement code.
 
-The picker leaves keyboard focus with the app during Alt+Tab. Hyprland consumes Alt+Esc only during the keyboard switch gesture. Snap Assist opens on drop and stays within the chosen companion zone.
+The picker leaves keyboard focus with the app during Alt+Tab. Hyprland consumes Alt+Esc only during the keyboard switch gesture. The gesture keeps a stock-cycling fallback until Hyprland confirms the target has focus. Snap Assist opens on drop and stays within the chosen companion zone. For corner drags, the compositor checks occupied slots before suggesting a companion and checks again before moving it.

@@ -1,4 +1,4 @@
-function activationScript(address, restoreWorkspace, coverAddress = "") {
+function activationScript(address, restoreWorkspace, coverAddress = "", gesture = 0) {
   if (typeof address !== "string" || !/^0x[\da-f]{1,16}$/i.test(address))
     throw new Error("Invalid window address")
   if (restoreWorkspace !== undefined && restoreWorkspace !== 0 &&
@@ -6,8 +6,10 @@ function activationScript(address, restoreWorkspace, coverAddress = "") {
     throw new Error("Invalid restore workspace")
   if (typeof coverAddress !== "string" || (coverAddress && !/^0x[\da-f]{1,16}$/i.test(coverAddress)))
     throw new Error("Invalid covering window address")
+  if (!Number.isInteger(gesture) || gesture < 0 || gesture > 999999999)
+    throw new Error("Invalid switch gesture")
 
-  return `
+  const activate = `
 local target = hl.get_window("address:${address.toLowerCase()}")
 if not target or not target.mapped or not target.workspace then return end
 
@@ -25,7 +27,8 @@ local function setFullscreen(window, internal, client)
     })).ok
 end
 
-if target.workspace.special then
+local restored = target.workspace.special
+if restored then
     local restoreWorkspace = ${restoreWorkspace || "nil"}
     if target.workspace.name ~= minimized or not restoreWorkspace then return end
     if not move(target, tostring(restoreWorkspace)) or not target.workspace
@@ -115,6 +118,7 @@ local result = hl.dispatch(hl.dsp.focus({ window = target }))
 local active = hl.get_active_window()
 if not result.ok or not active or active.address ~= target.address then
     if rollback then rollback() end
+    if restored then move(target, minimized) end
     return
 end
 
@@ -124,6 +128,15 @@ if saved and not workspace.fullscreen_window
 end
 if target.floating then
     hl.dispatch(hl.dsp.window.alter_zorder({ window = target, mode = "top" }))
+end
+`
+  if (!gesture) return activate
+  return `
+if tile_together_activate then
+    tile_together_activate(${gesture}, function()
+${activate}
+        return true
+    end)
 end
 `
 }

@@ -45,13 +45,6 @@ hl = {
         end
         return result
     end,
-    get_windows = function(options)
-        local result = {}
-        for _, window in ipairs(windows) do
-            if window.tags[options.tag] then table.insert(result, window) end
-        end
-        return result
-    end,
     get_config = function(name)
         if name == "general.gaps_out" then return 12 end
         if name == "general.gaps_in" then return 5 end
@@ -122,6 +115,7 @@ test('validates target addresses, monitor, zone, ratio, and expand workspace', (
   assert.throws(() => snapScript('title:bad','0xb','DP-1','right'), /window address/);
   assert.throws(() => snapScript('0xa','0xb','bad"monitor','right'), /monitor name/);
   assert.throws(() => snapScript('0xa','0xb','DP-1','middle'), /snap zone/);
+  assert.throws(() => snapScript('0xa','0xb','DP-1','constructor'), /snap zone/);
   assert.throws(() => snapScript('0xa','0xb','DP-1','left', { ratio: 0.9 }), /split ratio/);
   assert.throws(() => adjustSplitScript('0xa','0xA','DP-1',0.5), /different windows/);
   assert.throws(() => expandScript('0xa','DP-1',0,'left'), /snap workspace/);
@@ -323,5 +317,44 @@ test('tolerates minor compositor fractional-scale rounding inside work-area chec
     end
     ${snapScript('0xa', '', 'DP-1', 'right')}
     assert(first.floating)
+  `);
+});
+
+test('corner assist leaves an occupied half alone and offers the free quarter on the same side', () => {
+  for (const [half, corner, sibling] of [
+    ['left', 'top-right', 'bottom-right'],
+    ['left', 'bottom-right', 'top-right'],
+    ['right', 'top-left', 'bottom-left'],
+    ['right', 'bottom-left', 'top-left'],
+  ]) {
+    runLua(`
+      second.tags = {"omarchy-titlebar*"}
+      do ${snapScript('0xb', '', 'DP-1', half)} end
+      local half_x, half_y, half_w, half_h = second.at.x, second.at.y, second.size.x, second.size.y
+      tile_together_snap_state = nil
+      do ${snapScript('0xa', '', 'DP-1', corner, { token: 'corner-test', cornerAssist: true })} end
+      assert(last_event == "community.tile-together:corner-assist:corner-test:1:${sibling}:0xb")
+      do ${snapScript('0xa', '0xc', 'DP-1', corner, { token: 'corner-test', cornerAssist: true, companionZone: sibling })} end
+      assert(second.at.x == half_x and second.at.y == half_y and second.size.x == half_w and second.size.y == half_h)
+      assert(first.at.x == third.at.x and first.size.x == third.size.x)
+      assert(first.at.y + first.size.y < third.at.y or third.at.y + third.size.y < first.at.y)
+    `);
+  }
+});
+
+test('corner assist keeps the ordinary two-window suggestion and rechecks occupied slots on selection', () => {
+  const topRight = { token: 'corner-test', cornerAssist: true };
+  runLua(`
+    do ${snapScript('0xa', '', 'DP-1', 'top-right', topRight)} end
+    assert(last_event == "community.tile-together:corner-assist:corner-test:1:top-left:")
+    do ${snapScript('0xc', '', 'DP-1', 'left')} end
+    local before = action_count
+    local ok = pcall(function()
+      ${snapScript('0xa', '0xb', 'DP-1', 'top-right', topRight)}
+    end)
+    assert(not ok and action_count == before)
+    do ${snapScript('0xb', '', 'DP-1', 'bottom-right')} end
+    do ${snapScript('0xa', '', 'DP-1', 'top-right', topRight)} end
+    assert(last_event:find("corner%-test:1::"))
   `);
 });

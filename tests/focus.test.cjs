@@ -120,9 +120,56 @@ test('restores the previous maximization when the requested focus fails', () => 
   `)
 })
 
+test('keeps stock cycling armed when the target vanishes or activation fails', () => {
+  runLua(`
+    local step, release, deadline
+    local stock_cycles = 0
+    o = {
+        rebind = function(chord, _, run) if chord == "ALT + TAB" then step = run end end,
+        bind = function(chord, _, run) if chord == "ALT + code:64" then release = run end end,
+    }
+    hl.dsp.event = function() return { operation = "event" } end
+    hl.dsp.window.cycle_next = function() return { operation = "cycle" } end
+    hl.timer = function(run) deadline = run end
+    local dispatch = hl.dispatch
+    hl.dispatch = function(action)
+        if action.operation == "cycle" then stock_cycles = stock_cycles + 1 end
+        return dispatch(action)
+    end
+    dofile("hypr/alt-tab.lua")
+
+    step()
+    release()
+    windows["address:0xb"] = nil
+    ${activationScript('0xb', 1, '', 1)}
+    deadline()
+    assert(stock_cycles == 1 and active == a)
+
+    windows["address:0xb"] = b
+    ${activationScript('0xb', 1, '', 1)}
+    assert(b.workspace == parked and active == a)
+
+    step()
+    release()
+    denyFocus = true
+    ${activationScript('0xb', 1, '', 2)}
+    assert(b.workspace == parked and a.fullscreen == 1)
+    deadline()
+    assert(stock_cycles == 2 and active == a)
+
+    step()
+    release()
+    denyFocus = false
+    ${activationScript('0xb', 1, '', 3)}
+    deadline()
+    assert(active == b and stock_cycles == 2)
+  `)
+})
+
 test('validates activation inputs before generating Lua', () => {
   assert.throws(() => activationScript('0xa"'), /Invalid window address/)
   for (const invalid of [-1, 2.1, '1', 2147483647, null]) {
     assert.throws(() => activationScript('0xa', invalid), /Invalid restore workspace/)
   }
+  assert.throws(() => activationScript('0xa', 0, '', '1'), /Invalid switch gesture/)
 })

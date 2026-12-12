@@ -7,10 +7,9 @@ local function emit(name, id)
   return hl.dispatch(hl.dsp.event("community.tile-together:" .. name .. ":" .. id))
 end
 
--- Claim the gesture in the same compositor request that sets focus.
--- A late reply cannot switch again after the stock fallback runs.
-function tile_together_accept(id)
-  if pending[id] == nil then return false end
+-- Keep the stock fallback armed until the compositor confirms focus.
+function tile_together_activate(id, activate)
+  if pending[id] == nil or not activate() then return false end
   pending[id] = nil
   return true
 end

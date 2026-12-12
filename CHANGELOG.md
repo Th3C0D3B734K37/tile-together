@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+- Keep already snapped windows in place during corner Snap Assist. Offer the other quarter in the same column when the usual companion slot is occupied, and dismiss the preview when the dragged window closes.
+- Keep stock Alt+Tab cycling available when a window disappears or Hyprland cannot focus it. Return a failed restore to Omarchy’s minimized workspace.
+- Remove unused JavaScript arrow rules and redundant snap state. The keyboard and mouse controls keep their existing bindings.
+
 ## 0.5.4
 
 - Added a 4px rounding tolerance to `work_area` validation in `SnapLayout.js` for fractional display scaling.

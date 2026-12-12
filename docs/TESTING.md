@@ -2,6 +2,12 @@
 
 Tile Together 0.5.1 was exercised in an isolated Wayland session with Omarchy 4.6, Hyprland 0.57.2, Quickshell, Foot and Herdr TUI 0.9.5. The session used a 1920×1080 output with Omarchy’s 26-pixel top bar and 30-pixel titlebars. The test bus had service activation disabled.
 
+## 0.5.5 regressions
+
+- Snap a window to the left half. Drop a second window into the top-right with a third window loose. Snap Assist should offer only the loose window for the bottom-right. After choosing it, compare the first window’s position and size with its previous geometry.
+- Close the window while its drag preview is visible, then release the mouse button. The preview should disappear without opening Snap Assist.
+- Switch between a desktop window and two panes in one Herdr host. In the disposable session, stop Quickshell and verify that pressing and releasing Alt+Tab still cycles windows. The focus tests also cover a disappeared target, a rejected focus and an expired gesture.
+
 ## 0.5.3 foreground checks
 
 - With one screen-sized floating window over a tile, 0.5.1 focused the Herdr pane while the floating window still covered it. The candidate exposed Herdr. Switching back restored the floating window to the same position and size.
@@ -27,6 +33,6 @@ Tile Together 0.5.1 was exercised in an isolated Wayland session with Omarchy 4.
 - Alt+Esc during the switcher canceled it and left both panes open. Lua tests also exercised the pass-through behavior outside the switcher.
 - An ordinary titlebar drag to the left edge showed a preview and offered the second window in Snap Assist. Clicking its card placed both windows within the work area. A titlebar drag to the top opened the Snap Layouts bar below the native panel and started companion selection when dropped on a layout slot.
 - The candidate configuration had no separate Super+Alt+M arranger binding. Hyprland reported no configuration errors.
-- All 24 Node tests, the Lua input tests, Omarchy’s manifest validation and the native observer build passed.
+- The Node tests, the Lua input tests, Omarchy’s manifest validation and the native observer build passed.
 
 To repeat the release checks, run the commands in the [README](../README.md#verification), then use a disposable Omarchy session to repeat the pane selection and titlebar drags. Keep the live desktop out of the test session.

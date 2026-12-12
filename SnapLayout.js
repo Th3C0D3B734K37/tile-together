@@ -16,7 +16,7 @@ function outputName(value) {
 }
 
 function snapZone(value) {
-    if (typeof value !== "string" || !ZONES[value])
+    if (typeof value !== "string" || ZONES[value] !== true)
         throw new Error("Invalid snap zone");
     return value;
 }
@@ -235,6 +235,40 @@ local function matches_geometry(window, x, y, width, height)
         and math.abs(sz.x - width) <= 4 and math.abs(sz.y - height) <= 4
 end
 
+local function corner_companion(first, monitor, workspace, preferred, alternate, ratio)
+    local preferred_free, alternate_free = true, true
+    local settled = {}
+    local px, py, pw, ph = box(monitor, preferred, 0, ratio)
+    local ax, ay, aw, ah = box(monitor, alternate, 0, ratio)
+    local function overlaps(x, y, w, h, zx, zy, zw, zh)
+        return math.min(x + w, zx + zw) - math.max(x, zx) > 4
+            and math.min(y + h, zy + zh) - math.max(y, zy) > 4
+    end
+    for _, window in ipairs(hl.get_workspace_windows(workspace)) do
+        if window.address ~= first.address and window.mapped and not window.hidden then
+            local th = title_height(window)
+            local saved = tile_together_snap_state and tile_together_snap_state[window.address]
+            local placed = saved and saved.identity == window.stable_id and saved.workspace == workspace
+                and saved.monitor == monitor.name and matches_geometry(window, table.unpack(saved.after))
+            if not placed then
+                for _, zone in ipairs({"left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right", "maximize"}) do
+                    if matches_geometry(window, box(monitor, zone, th, ratio)) then
+                        placed = true
+                        break
+                    end
+                end
+            end
+            if placed then
+                settled[window.address] = true
+                local x, y, w, h = window.at.x, window.at.y - th, window.size.x, window.size.y + th
+                if overlaps(x, y, w, h, px, py, pw, ph) then preferred_free = false end
+                if overlaps(x, y, w, h, ax, ay, aw, ah) then alternate_free = false end
+            end
+        end
+    end
+    return preferred_free and preferred or alternate_free and alternate or "", settled
+end
+
 local function place_float(window, monitor, zone, ratio)
     floating(window, true)
     local th = title_height(window)
@@ -374,6 +408,9 @@ function snapScript(address, companion, monitor, zone, options) {
     var partnerZone = options && options.companionZone ? snapZone(options.companionZone) : companionZoneFor(targetZone);
     var ratio = clampRatio(options && options.ratio);
     var token = options && options.token ? snapToken(options.token) : "";
+    var corner = /^(top|bottom)-(left|right)$/.exec(targetZone);
+    var alternate = options && options.cornerAssist && token && corner
+        ? (corner[1] === "top" ? "bottom-" : "top-") + corner[2] : "";
     return helpers + `
 local first = get_window("${first}")
 local second = ${second ? 'get_window("' + second + '")' : "nil"}
@@ -398,12 +435,17 @@ for _, window in ipairs(hl.get_workspace_windows(destination)) do
         require_value((window.fullscreen or 0) == 0, "Restore the maximized window before snapping")
     end
 end
+${alternate ? `
+local available, settled = corner_companion(first, monitor, destination, "${companionZoneFor(targetZone)}", "${alternate}", ratio)
+if second then
+    require_value(available == opposite and not settled[second.address], "The snapped layout has changed")
+end
+` : ""}
 
 local floating_workspace = has_tag(first, "omarchy-floating-workspace")
-local can_native_pair = second and not other_windows and workspace.tiled_layout == "dwindle" and not floating_workspace
+local native = second and not other_windows and workspace.tiled_layout == "dwindle" and not floating_workspace
     and (zone == "left" or zone == "right") and opposite == (zone == "left" and "right" or "left")
     and math.abs(ratio - 0.5) <= 0.005
-local native = can_native_pair
 if ${!!(options && options.restore)} then
     require_value(second and second.workspace.name == "special:minimized", "The companion is no longer minimized")
     local title = title_height(first)
@@ -449,6 +491,17 @@ if tile_together_suspended_maxima then
     if second then tile_together_suspended_maxima[second.address] = nil end
 end
 ${token ? 'record_undo("' + token + '", monitor, destination, native, first_state, second_state)' : ''}
+${alternate && !second ? `
+local excluded = {}
+for address in pairs(settled) do
+    if #excluded == 32 then
+        available, excluded = "", {}
+        break
+    end
+    excluded[#excluded + 1] = address
+end
+hl.dispatch(hl.dsp.event("community.tile-together:corner-assist:${token}:" .. destination .. ":" .. available .. ":" .. table.concat(excluded, ",")))
+` : ""}
 `;
 }
 

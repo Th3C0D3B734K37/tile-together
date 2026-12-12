@@ -1,10 +1,3 @@
-const ZONES = [
-  "left", "right", "top", "bottom", "maximize",
-  "top-left", "top-right", "bottom-left", "bottom-right",
-]
-
-const ZONE_PATTERN = "left|right|top|bottom|maximize|top-left|top-right|bottom-left|bottom-right"
-
 const SNAP_LAYOUTS = [
   {
     id: "split-even",
@@ -97,18 +90,10 @@ function cycle(index, delta, count) {
   return count > 0 ? ((index + delta) % count + count) % count : -1
 }
 
-function isZone(value) {
-  return ZONES.includes(value)
-}
-
 function clampSplitRatio(ratio) {
   const numeric = Number(ratio)
   if (!Number.isFinite(numeric)) return 0.5
   return Math.round(Math.max(0.25, Math.min(0.75, numeric)) * 100) / 100
-}
-
-function opposite(side) {
-  return side === "left" ? "right" : "left"
 }
 
 function companionZoneFor(zone) {
@@ -146,45 +131,6 @@ function zoneFraction(zone, ratio) {
   case "bottom-left": return { fx: 0, fy: 0.5, fw: split, fh: 0.5 }
   case "bottom-right": return { fx: split, fy: 0.5, fw: 1 - split, fh: 0.5 }
   default: return null
-  }
-}
-
-function nextArrowZone(currentZone, direction) {
-  const zone = currentZone || ""
-  switch (direction) {
-  case "left":
-    if (zone === "right") return "restore"
-    if (zone === "top-right") return "top-left"
-    if (zone === "bottom-right") return "bottom-left"
-    if (zone === "top") return "top-left"
-    if (zone === "bottom") return "bottom-left"
-    if (zone === "top-left" || zone === "bottom-left") return zone
-    return "left"
-  case "right":
-    if (zone === "left") return "restore"
-    if (zone === "top-left") return "top-right"
-    if (zone === "bottom-left") return "bottom-right"
-    if (zone === "top") return "top-right"
-    if (zone === "bottom") return "bottom-right"
-    if (zone === "top-right" || zone === "bottom-right") return zone
-    return "right"
-  case "up":
-    if (zone === "left") return "top-left"
-    if (zone === "right") return "top-right"
-    if (zone === "bottom-left") return "left"
-    if (zone === "bottom-right") return "right"
-    if (zone === "bottom") return "restore"
-    return "maximize"
-  case "down":
-    if (zone === "maximize") return "restore"
-    if (zone === "left") return "bottom-left"
-    if (zone === "right") return "bottom-right"
-    if (zone === "top-left") return "left"
-    if (zone === "top-right") return "right"
-    if (zone === "top") return "restore"
-    return "restore"
-  default:
-    return ""
   }
 }
 
@@ -229,6 +175,12 @@ function ratioEvent(data) {
   return match ? match[1] : ""
 }
 
+function cornerAssistEvent(data) {
+  const match = /^community\.tile-together:corner-assist:([a-z0-9-]{1,48}):([1-9][0-9]{0,9}):((?:top|bottom)-(?:left|right)|):((?:0x[0-9a-f]{1,16}(?:,0x[0-9a-f]{1,16}){0,31})?)$/i.exec(data)
+  return match ? { token: match[1], workspace: Number(match[2]), zone: match[3],
+                   excluded: match[4] ? match[4].split(",").map(addressOf) : [] } : null
+}
+
 function undoEvent(data) {
   const match = /^community\.tile-together:undo:([a-z0-9-]{1,48}):([a-zA-Z0-9_.-]{1,64}):([1-9][0-9]{0,9}):(0x[0-9a-fA-F]{1,16})(?::(0x[0-9a-fA-F]{1,16}))?$/.exec(data)
   return match ? { token: match[1], output: match[2], workspace: Number(match[3]),
@@ -237,9 +189,9 @@ function undoEvent(data) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    ZONES, SNAP_LAYOUTS,
+    SNAP_LAYOUTS,
     addressOf, minimizedWorkspace, includeWindow, herdrPanes, isSamePane, originalWorkspace, sortWindows, cycle,
-    isZone, clampSplitRatio, opposite, companionZoneFor, isLeftSide, isRightSide,
-    zoneFraction, nextArrowZone, dragEvent, dragZone, arrowEvent, ratioEvent, undoEvent,
+    clampSplitRatio, companionZoneFor, isLeftSide, isRightSide,
+    zoneFraction, dragEvent, dragZone, arrowEvent, ratioEvent, cornerAssistEvent, undoEvent,
   }
 }

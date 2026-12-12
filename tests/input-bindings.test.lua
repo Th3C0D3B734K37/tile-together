@@ -42,13 +42,13 @@ for index, code in ipairs({64, 108}) do
   release.event()
   assert(events[#events] == "community.tile-together:commit:" .. id)
   if index == 1 then
-    assert(tile_together_accept(id))
+    assert(tile_together_activate(id, function() return true end))
     timers[index]()
     assert(events[#events] == "community.tile-together:commit:" .. id)
   else
     timers[index]()
     assert(events[#events] == "stock-previous")
-    assert(not tile_together_accept(id))
+    assert(not tile_together_activate(id, function() error("expired gesture ran") end))
   end
 end
 

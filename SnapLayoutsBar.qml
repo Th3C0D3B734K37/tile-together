@@ -134,7 +134,6 @@ PanelWindow {
           Item {
             id: layoutThumb
             required property var modelData
-            required property int index
             readonly property bool cardHovered: barWindow.hoveredSlot?.layoutId === layoutThumb.modelData.id
             width: barWindow.thumbW
             height: barWindow.thumbH

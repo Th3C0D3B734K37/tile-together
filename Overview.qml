@@ -211,12 +211,11 @@ Item {
         const monitor = Hyprland.monitors.values.find(entry => entry.name === last.output)
         if (monitor?.activeWorkspace?.id === window.from) {
           try {
-            const partnerZone = last.partnerZone || Windows.companionZoneFor(last.zone || last.side) || "right"
             executeLayout(
-              SnapLayout.snapScript(partner.address, address, last.output, partnerZone, {
+              SnapLayout.snapScript(partner.address, address, last.output, last.partnerZone, {
                 restore: true,
-                ratio: last.ratio || 0.5,
-                companionZone: last.zone || last.side || "left",
+                ratio: last.ratio,
+                companionZone: last.zone,
               }),
               "restore",
               { address, key, pane, terminal }
@@ -270,10 +269,10 @@ Item {
     const focusHost = (focusedPane) => {
       if (!sessionLocked && !opened && row(address)) {
         rememberTarget(focusedPane ? address + ":" + focusedPane : address)
-        const guard = gesture ? "if not tile_together_accept or not tile_together_accept(" + gesture + ") then return end\n" : ""
         const coveringWindow = Windows.addressOf(Hyprland.activeToplevel?.address)
+        const cover = gesture && !savedPairs[coveringWindow] ? coveringWindow : ""
         Quickshell.execDetached(["hyprctl", "eval",
-          guard + Focus.activationScript(address, workspace, gesture && !savedPairs[coveringWindow] ? coveringWindow : "")])
+          Focus.activationScript(address, workspace, cover, gesture)])
       }
     }
     if (pane) herdr.focusPane(pane, terminal, result => {
@@ -283,16 +282,12 @@ Item {
   }
 
   function beginSnap(request) {
-    const targetZone = request.zone || request.side || "left"
-    const ratio = Windows.clampSplitRatio(request.ratio)
     const snap = Object.assign({}, request, {
-      zone: targetZone,
-      side: targetZone,
-      ratio,
+      ratio: Windows.clampSplitRatio(request.ratio),
       token: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
     })
     try {
-      executeLayout(SnapLayout.snapScript(snap.address, "", snap.output, targetZone, snap), "snap-first", snap)
+      executeLayout(SnapLayout.snapScript(snap.address, "", snap.output, snap.zone, snap), "snap-first", snap)
     } catch (error) {
       console.warn("Tile Together could not prepare the snap:", error)
     }
@@ -319,7 +314,7 @@ Item {
     snapBarTarget = null
     const request = zone === "bar"
       ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio, companionZone: slot.companionZone || "" }) : null)
-      : (zone ? Object.assign({}, event, { zone }) : null)
+      : (zone ? Object.assign({}, event, { zone, cornerAssist: /^(top|bottom)-(left|right)$/.test(zone) }) : null)
     edgePreview = event.commit ? null : request
     if (event.commit && request) beginSnap(request)
   }
@@ -330,7 +325,7 @@ Item {
     const monitor = Hyprland.focusedMonitor?.name || output
     if (!monitor) return
     try {
-      executeLayout(SnapLayout.arrowSnapScript(active, monitor, direction, 0.5), "arrow-snap", { address: active, direction })
+      executeLayout(SnapLayout.arrowSnapScript(active, monitor, direction, 0.5), "arrow-snap")
     } catch (error) {
       console.warn("Tile Together could not arrow-snap window:", error)
     }
@@ -366,27 +361,28 @@ Item {
   function adjustSplit(delta) {
     const info = activeWorkspaceGroup()
     if (!info) return
-    setSplitRatio((info.group.ratio || 0.5) + delta)
+    setSplitRatio(info.group.ratio + delta)
   }
 
   function offerCompanions(event) {
     if (sessionLocked || opened) return
-    const zone = event.zone || event.side || "left"
-    const partnerZone = event.companionZone || Windows.companionZoneFor(zone)
+    const plan = event.cornerPlan
+    const partnerZone = plan ? plan.zone : event.companionZone || Windows.companionZoneFor(event.zone)
+    const monitor = Hyprland.monitors.values.find(entry => entry.name === event.output)
+    const workspace = monitor?.activeWorkspace
+    if (!workspace || !row(event.address) || (plan && plan.workspace !== workspace.id)) return
     if (!partnerZone) {
       if (event.placed) finishWithFocus(event.address)
       return
     }
-    const monitor = Hyprland.monitors.values.find(entry => entry.name === event.output)
-    const workspace = monitor?.activeWorkspace
-    if (!workspace || !row(event.address)) return
     const choices = windowRows.filter(entry => entry.address !== event.address && entry.canSnap
+      && !plan?.excluded.includes(entry.address)
       && (entry.workspace === workspace.name || (entry.minimized && entry.from === workspace.id)))
     if (!choices.length) {
       if (event.placed) finishWithFocus(event.address)
       return
     }
-    snapChoice = Object.assign({}, event, { zone, partnerZone })
+    snapChoice = Object.assign({}, event, { partnerZone })
     output = event.output
     addresses = Windows.sortWindows(choices, recent).map(entry => entry.address)
     selected = addresses[0]
@@ -397,19 +393,16 @@ Item {
   function chooseCompanion(address) {
     const choice = snapChoice
     if (!choice || !addresses.includes(address) || !row(address)?.canSnap) return
-    const zone = choice.zone || choice.side || "left"
-    const partnerZone = choice.partnerZone || Windows.companionZoneFor(zone) || "right"
-    const ratio = Windows.clampSplitRatio(choice.ratio)
     try {
-      const snap = Object.assign({}, choice, { companion: address, zone, partnerZone, ratio })
       executeLayout(
-        SnapLayout.snapScript(choice.address, address, choice.output, zone, {
-          ratio,
-          companionZone: partnerZone,
+        SnapLayout.snapScript(choice.address, address, choice.output, choice.zone, {
+          ratio: choice.ratio,
+          companionZone: choice.partnerZone,
           token: choice.token,
+          cornerAssist: !!choice.cornerPlan,
         }),
         "snap-pair",
-        snap
+        Object.assign({}, choice, { companion: address })
       )
     } catch (error) {
       console.warn("Tile Together could not prepare a snap companion:", error)
@@ -429,15 +422,13 @@ Item {
   }
 
   function rememberPair(snap) {
-    const zone = snap.zone || snap.side || "left"
-    const partnerZone = snap.partnerZone || Windows.companionZoneFor(zone) || "right"
-    const ratio = Windows.clampSplitRatio(snap.ratio)
+    const { zone, partnerZone, ratio } = snap
 
     const records = Object.assign({}, savedPairs)
     forgetPair(records, snap.address)
     forgetPair(records, snap.companion)
-    records[snap.address] = { partner: snap.companion, side: zone, zone, partnerZone, ratio, output: snap.output }
-    records[snap.companion] = { partner: snap.address, side: partnerZone, zone: partnerZone, partnerZone: zone, ratio, output: snap.output }
+    records[snap.address] = { partner: snap.companion, zone, partnerZone, ratio, output: snap.output }
+    records[snap.companion] = { partner: snap.address, zone: partnerZone, partnerZone: zone, ratio, output: snap.output }
     savedPairs = records
 
     const monitor = Hyprland.monitors.values.find(entry => entry.name === snap.output)
@@ -453,8 +444,6 @@ Item {
           leftZone: firstIsLeft ? zone : partnerZone,
           rightZone: firstIsLeft ? partnerZone : zone,
           ratio,
-          output: snap.output,
-          workspace: wsId,
         }
       } else {
         delete groups[String(wsId)]
@@ -470,7 +459,7 @@ Item {
       windowZones = nextZones
       return
     }
-    nextZones[address] = { output: monitorName, zone, ratio: Windows.clampSplitRatio(ratio) }
+    nextZones[address] = zone
     windowZones = nextZones
 
     const winRow = row(address)
@@ -481,7 +470,7 @@ Item {
     const partnerZone = Windows.companionZoneFor(zone)
     if (!partnerZone) return
     const partnerEntry = windowRows.find(entry => entry.address !== address && entry.workspace === ws.name
-      && nextZones[entry.address]?.zone === partnerZone)
+      && nextZones[entry.address] === partnerZone)
     if (partnerEntry) {
       rememberPair({
         address,
@@ -513,7 +502,7 @@ Item {
         || windowRows.some(entry => entry.workspace === workspace.name && entry.address !== address && entry.address !== partner.address)) return
     try {
       executeLayout(
-        SnapLayout.expandScript(partner.address, last.output, workspace.id, last.partnerZone || Windows.opposite(last.side), last.ratio || 0.5),
+        SnapLayout.expandScript(partner.address, last.output, workspace.id, last.partnerZone, last.ratio),
         "snap-expand"
       )
     } catch (error) {
@@ -587,8 +576,17 @@ Item {
             break
           }
           const record = Windows.undoEvent(event.data)
-          if (record) root.undoRecord = record
-          else root.handleSnapEvent(event.data)
+          if (record) {
+            root.undoRecord = record
+            break
+          }
+          const cornerPlan = Windows.cornerAssistEvent(event.data)
+          if (cornerPlan) {
+            if (applyLayout.operation === "snap-first" && applyLayout.context?.token === cornerPlan.token)
+              root.offerCompanions(Object.assign({}, applyLayout.context, { placed: true, cornerPlan }))
+            break
+          }
+          root.handleSnapEvent(event.data)
           break
         }
         }
@@ -609,6 +607,8 @@ Item {
       }
       if (event.name !== "closewindow") return
       const address = Windows.addressOf(event.data)
+      if (root.edgePreview?.address === address) root.edgePreview = null
+      if (root.snapBarTarget?.address === address) root.snapBarTarget = null
       if (root.windowZones[address]) root.updateZoneTracking(address, "", "", 0.5)
       if (!root.savedPairs[address]) return
       const previous = Object.assign({}, root.savedPairs)
@@ -645,7 +645,7 @@ Item {
           return
         }
         if (operation === "snap-first") {
-          root.offerCompanions(Object.assign({}, context, { placed: true }))
+          if (!context.cornerAssist) root.offerCompanions(Object.assign({}, context, { placed: true }))
           return
         }
         if (operation === "undo") {

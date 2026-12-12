@@ -8,9 +8,7 @@ PanelWindow {
   id: preview
   required property var target
   readonly property int inset: Commons.Style.space(8)
-  readonly property string zone: target?.zone || target?.side || "left"
-  readonly property real splitRatio: Windows.clampSplitRatio(target?.ratio)
-  readonly property var frac: Windows.zoneFraction(zone, splitRatio) || { fx: 0, fy: 0, fw: 0.5, fh: 1 }
+  readonly property var frac: Windows.zoneFraction(target?.zone, target?.ratio) || { fx: 0, fy: 0, fw: 0.5, fh: 1 }
 
   screen: Quickshell.screens.find(output => output.name === target?.output) || null
   color: "transparent"
