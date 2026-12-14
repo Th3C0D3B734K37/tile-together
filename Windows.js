@@ -120,7 +120,9 @@ function snapCompanionZones(zone, layoutId) {
   }
   if (!preferred) return []
   const corner = /^(top|bottom)-(left|right)$/.exec(zone)
-  return corner ? [preferred, (corner[1] === "top" ? "bottom-" : "top-") + corner[2]] : [preferred]
+  if (!corner) return [preferred]
+  const sibling = (corner[1] === "top" ? "bottom-" : "top-") + corner[2]
+  return [preferred, sibling, companionZoneFor(corner[2])]
 }
 
 function isLeftSide(zone) {
@@ -129,6 +131,11 @@ function isLeftSide(zone) {
 
 function isRightSide(zone) {
   return zone === "right" || zone === "top-right" || zone === "bottom-right"
+}
+
+function stackedCompanionZone(zone) {
+  const match = /^(top|bottom)(-left|-right)?$/.exec(zone || "")
+  return match ? (match[1] === "top" ? "bottom" : "top") + (match[2] || "") : ""
 }
 
 function zoneFraction(zone, ratio) {
@@ -192,7 +199,29 @@ function snapResultEvent(data) {
   const match = /^community\.tile-together:snap-result:([a-z0-9-]{1,48}):([1-9][0-9]{0,9}):(ok|fit|changed):([a-z-]*):((?:0x[0-9a-f]{1,16}(?:,0x[0-9a-f]{1,16}){0,31})?)$/.exec(data)
   if (!match || (match[4] && !zoneFraction(match[4]))) return null
   return { token: match[1], workspace: Number(match[2]), status: match[3], zone: match[4],
-           excluded: match[5] ? match[5].split(",").map(addressOf) : [] }
+           candidates: match[5] ? match[5].split(",").map(addressOf) : [] }
+}
+
+function previewEvent(data) {
+  const match = /^community\.tile-together:preview:([1-9]\d{0,9}):([^:]{0,59})$/.exec(data)
+  if (!match) return null
+  const frames = match[2] ? match[2].split(";") : []
+  if (frames.length > 2 || frames.some(frame => !/^-?\d{1,6},-?\d{1,6},[1-9]\d{0,5},[1-9]\d{0,5}$/.test(frame))) return null
+  return { token: match[1], frames: frames.map(frame => frame.split(",").map(Number)) }
+}
+
+function dividerEvent(data) {
+  const prefix = /^community\.tile-together:divider:([1-9]\d{0,9}):([^:]{0,80})$/.exec(data)
+  if (!prefix) return null
+  if (!prefix[2]) return { token: prefix[1], handle: null }
+  const payload = /^(0x[0-9a-f]{1,16}),([xy]),(-?\d{1,6}),(-?\d{1,6}),([1-9]\d?),([1-9]\d?),(-?\d{1,6}),(-?\d{1,6}),(-?\d{1,6})$/.exec(prefix[2])
+  if (!payload) return null
+  const [x, y, width, height, at, low, high] = payload.slice(3).map(Number)
+  const across = payload[2] === "x"
+  const gap = across ? width : height
+  const length = across ? height : width
+  if (gap < 3 || gap > 24 || length < 48 || length > 72 || low > at || at > high) return null
+  return { token: prefix[1], handle: { peer: payload[1], axis: payload[2], x, y, width, height, at, low, high } }
 }
 
 function undoEvent(data) {
@@ -205,7 +234,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     SNAP_LAYOUTS,
     addressOf, minimizedWorkspace, includeWindow, herdrPanes, isSamePane, originalWorkspace, sortWindows, cycle,
-    clampSplitRatio, companionZoneFor, snapCompanionZones, isLeftSide, isRightSide,
-    zoneFraction, dragEvent, dragZone, arrowEvent, ratioEvent, snapResultEvent, undoEvent,
+    clampSplitRatio, companionZoneFor, snapCompanionZones, isLeftSide, isRightSide, stackedCompanionZone,
+    zoneFraction, dragEvent, dragZone, arrowEvent, ratioEvent, snapResultEvent, previewEvent, dividerEvent, undoEvent,
   }
 }

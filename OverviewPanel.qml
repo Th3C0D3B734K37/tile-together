@@ -11,9 +11,9 @@ PanelWindow {
   required property var controller
   readonly property bool choosing: controller.mode === "snap"
   readonly property bool switching: controller.mode === "switch"
-  readonly property var area: choosing
+  readonly property var area: (choosing
     ? Windows.zoneFraction(controller.snapChoice?.partnerZone, controller.snapChoice?.ratio)
-    : { fx: 0, fy: 0, fw: 1, fh: 1 }
+    : null) ?? { fx: 0, fy: 0, fw: 1, fh: 1 }
   readonly property int spacing: Commons.Style.space(10)
 
   screen: controller.screenForOutput
@@ -107,7 +107,7 @@ PanelWindow {
         OverviewText {
           Layout.fillWidth: true
           visible: panel.choosing
-          font.pixelSize: Commons.Style.font.bodySmall
+          compact: true
           font.bold: true
           color: Commons.Color.accent
           text: {
@@ -145,7 +145,7 @@ PanelWindow {
             readonly property var entry: panel.controller.displayRow(modelData)
             readonly property bool chosen: panel.controller.selected === modelData
             readonly property string title: entry?.title || strings.t("window.untitled")
-            readonly property string displayTitle: entry?.pane ? strings.t("window.herdrPane").arg(title).arg(entry.pane) : title
+            readonly property string accessibleTitle: entry?.pane ? strings.t("window.herdrPane").arg(title).arg(entry.pane) : title
             width: grid.cellWidth
             height: grid.cellHeight
 
@@ -238,7 +238,7 @@ PanelWindow {
                         OverviewText {
                           id: paneBadgeLabel
                           anchors.centerIn: parent
-                          font.pixelSize: Commons.Style.font.bodySmall
+                          compact: true
                           color: Commons.Color.accent
                           text: strings.t("window.herdrBadge").arg(tile.entry?.pane || "")
                         }
@@ -258,7 +258,7 @@ PanelWindow {
                         OverviewText {
                           id: minimizedLabel
                           anchors.centerIn: parent
-                          font.pixelSize: Commons.Style.font.bodySmall
+                          compact: true
                           text: strings.t("window.minimized")
                         }
                       }
@@ -267,12 +267,12 @@ PanelWindow {
                     OverviewText {
                       Layout.fillWidth: true
                       font.bold: tile.chosen
-                      text: tile.displayTitle
+                      text: tile.title
                     }
                   }
 
                   Accessible.role: Accessible.Button
-                  Accessible.name: tile.entry?.minimized ? strings.t("window.minimizedName").arg(tile.displayTitle) : tile.displayTitle
+                  Accessible.name: tile.entry?.minimized ? strings.t("window.minimizedName").arg(tile.accessibleTitle) : tile.accessibleTitle
                   Accessible.onPressAction: panel.controller.activate(tile.modelData)
                   TapHandler { onTapped: panel.controller.activate(tile.modelData) }
                 }

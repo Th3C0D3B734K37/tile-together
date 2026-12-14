@@ -32,7 +32,10 @@ if restored then
     local restoreWorkspace = ${restoreWorkspace || "nil"}
     if target.workspace.name ~= minimized or not restoreWorkspace then return end
     if not move(target, tostring(restoreWorkspace)) or not target.workspace
-        or target.workspace.id ~= restoreWorkspace then return end
+        or target.workspace.id ~= restoreWorkspace then
+        if target.workspace and target.workspace.name ~= minimized then move(target, minimized) end
+        return
+    end
 end
 
 tile_together_suspended_maxima = tile_together_suspended_maxima or {}
@@ -47,23 +50,54 @@ for key, previous in pairs(suspended) do
 end
 
 local function isScreenSizedCover(window, chosen)
-    if not window or window == chosen or window.floating ~= true or chosen.floating ~= false
-        or window.fullscreen ~= 0 or window.pinned or window.group or not window.mapped
+    if window.address == chosen.address or not window.floating
+        or window.fullscreen ~= 0 or not window.mapped or window.hidden or window.visible == false
         or not window.workspace or window.workspace.id ~= chosen.workspace.id
         or not window.monitor or not chosen.monitor or window.monitor.name ~= chosen.monitor.name then return false end
+    if chosen.fullscreen > 0 then
+        if not window.allowed_over_fullscreen and not window.pinned then return false end
+    elseif chosen.floating and not window.pinned then
+        return false
+    end
 
     local monitor = window.monitor
     local reserved = monitor.reserved
     if not reserved or not monitor.scale or monitor.scale <= 0 then return false end
     local w, h = monitor.width / monitor.scale, monitor.height / monitor.scale
     if (monitor.transform or 0) % 2 == 1 then w, h = h, w end
-    local workArea = (w - reserved.left - reserved.right) * (h - reserved.top - reserved.bottom)
+    local x, y = monitor.x, monitor.y
+    local left, top = x + reserved.left, y + reserved.top
+    local right, bottom = x + w - reserved.right, y + h - reserved.bottom
+    local workArea = (right - left) * (bottom - top)
     local a, b, sa, sb = window.at, chosen.at, window.size, chosen.size
     if workArea <= 0 or sa.x * sa.y < 0.85 * workArea then return false end
 
-    local overlapWidth = math.max(0, math.min(a.x + sa.x, b.x + sb.x) - math.max(a.x, b.x))
-    local overlapHeight = math.max(0, math.min(a.y + sa.y, b.y + sb.y) - math.max(a.y, b.y))
-    return sb.x > 0 and sb.y > 0 and overlapWidth * overlapHeight >= 0.95 * sb.x * sb.y
+    local bx1, by1 = math.max(b.x, left), math.max(b.y, top)
+    local bx2, by2 = math.min(b.x + sb.x, right), math.min(b.y + sb.y, bottom)
+    if bx2 <= bx1 or by2 <= by1 then return false end
+    local overlapWidth = math.max(0, math.min(a.x + sa.x, bx2) - math.max(a.x, bx1))
+    local overlapHeight = math.max(0, math.min(a.y + sa.y, by2) - math.max(a.y, by1))
+    return overlapWidth * overlapHeight >= 0.95 * (bx2 - bx1) * (by2 - by1)
+end
+
+local function screenSizedCover(chosen)
+    local cover
+    for _, window in ipairs(hl.get_workspace_windows(tostring(chosen.workspace.id))) do
+        if isScreenSizedCover(window, chosen) then
+            if cover then return nil, true end
+            cover = window
+        end
+    end
+    return cover, false
+end
+
+local function stillSnapped(window)
+    local snap = tile_together_snap_state and tile_together_snap_state[window.address]
+    if not snap or snap.identity ~= window.stable_id or snap.workspace ~= tostring(window.workspace.id)
+        or not snap.after then return false end
+    local at, size = window.at, window.size
+    return math.abs(snap.after[1] - at.x) <= 3 and math.abs(snap.after[2] - at.y) <= 3
+        and math.abs(snap.after[3] - size.x) <= 3 and math.abs(snap.after[4] - size.y) <= 3
 end
 
 local function parkCover(window, workspace)
@@ -81,6 +115,9 @@ local function parkCover(window, workspace)
     end
     if not setTag(window, "+", tag) or not move(window, minimized)
         or not window.workspace or window.workspace.name ~= minimized then
+        if window.workspace and window.workspace.name == minimized then
+            move(window, tostring(workspace.id))
+        end
         restoreTags()
         return nil
     end
@@ -93,7 +130,7 @@ end
 local workspace = target.workspace
 local blocker = not workspace.special and workspace.fullscreen_window
 local saved = suspended[target.address]
-local rollback
+local restoreBlocker
 if blocker and blocker.address ~= target.address and blocker.fullscreen > 0
     and blocker.fullscreen_handler == "default" and not blocker.group and not blocker.pinned then
     local mode = blocker.fullscreen
@@ -105,37 +142,71 @@ if blocker and blocker.address ~= target.address and blocker.fullscreen > 0
             identity = blocker.stable_id, workspace = workspace.id, mode = mode,
             client = client, backgroundClient = backgroundClient,
         }
-        rollback = function()
-            setFullscreen(blocker, mode, client)
-            suspended[blocker.address] = nil
+        restoreBlocker = function()
+            if setFullscreen(blocker, mode, client) and blocker.fullscreen == mode then
+                suspended[blocker.address] = nil
+            end
         end
     end
-elseif source and source.address == "${coverAddress.toLowerCase()}" and isScreenSizedCover(source, target) then
-    rollback = parkCover(source, workspace)
 end
 
-local result = hl.dispatch(hl.dsp.focus({ window = target }))
-local active = hl.get_active_window()
-if not result.ok or not active or active.address ~= target.address then
-    if rollback then rollback() end
+local function focused()
+    local active = hl.get_active_window()
+    return active and active.address == target.address
+end
+
+local restoredFullscreen
+local restoreCover
+local function rollback()
+    if restoreCover then restoreCover() end
+    if restoredFullscreen and setFullscreen(target, 0, saved.backgroundClient) then
+        suspended[target.address] = saved
+    end
+    if restoreBlocker then restoreBlocker() end
     if restored then move(target, minimized) end
-    return
+    local active = hl.get_active_window()
+    if source and source.mapped and (not active or source.address ~= active.address) then
+        hl.dispatch(hl.dsp.focus({window = source}))
+    end
 end
 
-if saved and not workspace.fullscreen_window
-    and setFullscreen(target, saved.mode or 1, saved.client) then
-    suspended[target.address] = nil
+local function reveal()
+    if not hl.dispatch(hl.dsp.focus({window = target})).ok or not focused() then return false end
+    if saved and not workspace.fullscreen_window
+        and setFullscreen(target, saved.mode, saved.client) and target.fullscreen == saved.mode then
+        restoredFullscreen = true
+        suspended[target.address] = nil
+    end
+    if target.floating and not hl.dispatch(hl.dsp.window.alter_zorder({window = target, mode = "top"})).ok then
+        return false
+    end
+
+    local preferredCover = "${coverAddress.toLowerCase()}"
+    if not (${gesture > 0} or preferredCover ~= "") or workspace.special or workspace.id <= 0 then return true end
+    local fullscreen = workspace.fullscreen_window
+    if fullscreen and fullscreen.address ~= target.address and not target.allowed_over_fullscreen then return false end
+    local cover, multiple = screenSizedCover(target)
+    if multiple then return false end
+    if not cover then return true end
+
+    -- Hyprland's tiled and floating layers cannot be reordered against each other.
+    -- Reuse the dock's reversible minimize path only for a single covering window.
+    if cover.pinned or cover.group or cover.swallowing or (cover.fullscreen_client or 0) >= 2
+        or stillSnapped(cover)
+        or (source and source.address == cover.address and preferredCover ~= cover.address) then return false end
+    restoreCover = parkCover(cover, workspace)
+    return restoreCover ~= nil and focused()
 end
-if target.floating then
-    hl.dispatch(hl.dsp.window.alter_zorder({ window = target, mode = "top" }))
-end
+
+if reveal() then return true end
+rollback()
+return false
 `
   if (!gesture) return activate
   return `
 if tile_together_activate then
     tile_together_activate(${gesture}, function()
 ${activate}
-        return true
     end)
 end
 `

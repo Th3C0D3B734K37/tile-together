@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
-const { snapScript, adjustSplitScript, arrowSnapScript, expandScript, undoScript } = require('../SnapLayout.js');
+const {
+  snapScript, previewScript, adjustSplitScript, resizeStackScript, dividerScript, arrowSnapScript, expandScript, undoScript,
+} = require('../SnapLayout.js');
 
 const fixture = `
 local monitor = {
@@ -37,16 +39,26 @@ hl = {
         assert(options.type == "oneshot" and options.timeout > 0)
         settle = callback
     end,
-    plugin = { hyprbars = {} },
+    plugin = {
+        hyprbars = {},
+        tile_together = { window_metrics = function(address)
+            for _, window in ipairs(windows) do
+                if window.address == address then return window.metrics end
+            end
+        end },
+    },
     get_window = function(selector)
         for _, window in ipairs(windows) do if selector == "address:" .. window.address then return window end end
     end,
     get_monitor = function(name) if name == monitor.name then return monitor end end,
     get_active_window = function() return current end,
+    get_windows = function() return windows end,
     get_workspace_windows = function(name)
         local result = {}
         for _, window in ipairs(windows) do
-            if name == tostring(window.workspace.id) then table.insert(result, window) end
+            if name == (window.workspace.special and window.workspace.name or tostring(window.workspace.id)) then
+                table.insert(result, window)
+            end
         end
         return result
     end,
@@ -127,11 +139,10 @@ test('validates target addresses, monitor, zone, ratio, and expand workspace', (
   assert.throws(() => undoScript('bad"token'), /undo token/);
 });
 
-test('matches rule-applied omarchy-titlebar* array tags and excludes explicitly self-framed Chromium', () => {
+test('matches rule-applied Omarchy titlebar tags and respects client-side decorations', () => {
   runLua(`
     first.tags = {"omarchy-titlebar*", "terminal*"}
-    second.tags = {"omarchy-titlebar*", "chromium-based-browser*"}
-    second.class = "chromium"
+    second.tags = {"omarchy-titlebar*"}
     second.csd = true
     ${snapScript('0xa', '0xb', 'DP-1', 'left', { ratio: 0.65 })}
     assert(first.floating and second.floating)
@@ -141,7 +152,7 @@ test('matches rule-applied omarchy-titlebar* array tags and excludes explicitly 
   `);
 });
 
-test('snaps within the 1920×1054 work area and allows for the system titlebar on Chromium', () => {
+test('snaps within the 1920×1054 work area with and without the system titlebar', () => {
   for (const csd of ['false', 'nil', 'true']) {
     const titleHeight = csd === 'true' ? 0 : 30;
     runLua(`
@@ -154,8 +165,7 @@ test('snaps within the 1920×1054 work area and allows for the system titlebar o
           if key == "general.gaps_out" then return 10 end
           return get_config(key)
       end
-      second.tags = {"omarchy-titlebar*", "chromium-based-browser*"}
-      second.class = "chromium"
+      second.tags = {"omarchy-titlebar*"}
       second.csd = ${csd}
       do
         ${snapScript('0xb', '', 'DP-1', 'right')}
@@ -271,13 +281,13 @@ test('rolls back both windows when a move reports success without reaching the i
 test('supports Windows-style Super+Arrow progression and restore', () => {
   runLua(`
     first.tags = {"omarchy-titlebar*"}
-    ${arrowSnapScript('0xa', 'DP-1', 'left')}
+    do ${arrowSnapScript('0xa', 'DP-1', 'left')} end
     assert(first.floating and tile_together_snap_state["0xa"].zone == "left")
-    ${arrowSnapScript('0xa', 'DP-1', 'up')}
+    do ${arrowSnapScript('0xa', 'DP-1', 'up')} end
     assert(tile_together_snap_state["0xa"].zone == "top-left")
-    ${arrowSnapScript('0xa', 'DP-1', 'up')}
+    do ${arrowSnapScript('0xa', 'DP-1', 'up')} end
     assert(tile_together_snap_state["0xa"].zone == "maximize")
-    ${arrowSnapScript('0xa', 'DP-1', 'down')}
+    do ${arrowSnapScript('0xa', 'DP-1', 'down')} end
     assert(tile_together_snap_state["0xa"] == nil)
     assert(first.at.x == -1000 and first.at.y == 150 and first.size.x == 500 and first.size.y == 400)
   `);
@@ -288,8 +298,8 @@ test('undo coalesces staging and pairing while restoring only the chosen floats'
   runLua(`
     first.tags = {"omarchy-floating-workspace"}
     second.at = {x=-800, y=220}
-    ${snapScript('0xa','','DP-1','left',options)}
-    ${snapScript('0xa','0xb','DP-1','left',options)}
+    do ${snapScript('0xa','','DP-1','left',options)} end
+    do ${snapScript('0xa','0xb','DP-1','left',options)} end
     assert(last_event == "community.tile-together:undo:arrange-1:DP-1:1:0xa:0xb")
     ${undoScript('arrange-1')}
     assert(first.at.x == -1000 and first.at.y == 150 and first.size.x == 500)
@@ -300,10 +310,10 @@ test('undo coalesces staging and pairing while restoring only the chosen floats'
 test('undo preserves a manual move between staging and pairing', () => {
   const options = { token: 'manual-move' };
   runLua(`
-    ${snapScript('0xa', '', 'DP-1', 'left', options)}
+    do ${snapScript('0xa', '', 'DP-1', 'left', options)} end
     first.at.x = first.at.x + 100
     local before_pair = first.at.x
-    ${snapScript('0xa', '0xb', 'DP-1', 'left', options)}
+    do ${snapScript('0xa', '0xb', 'DP-1', 'left', options)} end
     ${undoScript('manual-move')}
     assert(first.at.x == before_pair)
   `);
@@ -340,7 +350,7 @@ test('corner assist leaves an occupied half alone and offers the free quarter on
       tile_together_snap_state = nil
       do ${snapScript('0xa', '', 'DP-1', corner, options)} end
       settle()
-      assert(last_event == "community.tile-together:snap-result:corner-test:1:ok:${sibling}:0xb")
+      assert(last_event == "community.tile-together:snap-result:corner-test:1:ok:${sibling}:0xc")
       do ${snapScript('0xa', '0xc', 'DP-1', corner, { ...options, companionZone: sibling })} end
       settle()
       assert(second.at.x == half_x and second.at.y == half_y and second.size.x == half_w and second.size.y == half_h)
@@ -355,7 +365,7 @@ test('corner assist keeps the ordinary two-window suggestion and rechecks occupi
   runLua(`
     do ${snapScript('0xa', '', 'DP-1', 'top-right', topRight)} end
     settle()
-    assert(last_event == "community.tile-together:snap-result:corner-test:1:ok:top-left:")
+    assert(last_event == "community.tile-together:snap-result:corner-test:1:ok:top-left:0xb,0xc")
     do ${snapScript('0xc', '', 'DP-1', 'left')} end
     local before = action_count
     local ok = pcall(function()
@@ -377,9 +387,161 @@ test('the three-slot layout keeps a wide left window and a filled lower-right sl
     tile_together_snap_state = nil
     do ${snapScript('0xa', '', 'DP-1', 'top-right', { token: 'layout-test', assistZones: ['left', 'bottom-right'] })} end
     settle()
-    assert(last_event:find("layout%-test:1:ok::"))
-    assert(last_event:find("0xb") and last_event:find("0xc"))
+    assert(last_event == "community.tile-together:snap-result:layout-test:1:ok::")
     assert(second.size.x == left_width and third.at.y == lower_y)
+  `);
+});
+
+test('previews and applies the same two frames around a constrained window without moving the other column', () => {
+  const options = { token: 'stack', assistZones: ['left', 'bottom-right'] };
+  runLua(`
+    monitor.x, monitor.y = 0, 0
+    monitor.width, monitor.height, monitor.scale = 1920, 1080, 1
+    monitor.reserved.top = 26
+    for _, window in ipairs(windows) do
+        window.tags = {"omarchy-floating-workspace"}
+        window.metrics = {top = 30, border = 2}
+    end
+    do ${snapScript('0xb', '', 'DP-1', 'left', { ratio: 0.65 })} end
+    do ${snapScript('0xc', '', 'DP-1', 'bottom-right')} end
+    local left_box = table.concat({second.at.x, second.at.y, second.size.x, second.size.y}, ",")
+    local old_lower_top = third.at.y
+    first.metrics.min_height = 600
+    local before = action_count
+    do ${previewScript('0xa', 'DP-1', 'top-right', 0.5, '1')} end
+    assert(action_count == before + 1)
+    local preview = assert(last_event:match("^community%.tile%-together:preview:1:(.+)$"))
+    do ${snapScript('0xa', '', 'DP-1', 'top-right', options)} end
+    settle()
+    assert(last_event == "community.tile-together:snap-result:stack:1:ok::")
+    local function frame(window)
+      return table.concat({window.at.x - 2, window.at.y - 32, window.size.x + 4, window.size.y + 34}, ",")
+    end
+    assert(preview == frame(first) .. ";" .. frame(third))
+    assert(first.size.y == 600 and third.at.y > old_lower_top)
+    assert(first.at.y + first.size.y + 4 < third.at.y - 30 and third.at.y + third.size.y + 2 <= 1080)
+    assert(second.at.x + second.size.x + 4 < first.at.x)
+    assert(left_box == table.concat({second.at.x, second.at.y, second.size.x, second.size.y}, ","))
+    do ${undoScript('stack')} end
+    assert(third.at.y == old_lower_top)
+  `);
+});
+
+test('leaves a Dwindle or Scrolling tile in its native layout on a stray snap request', () => {
+  for (const layout of ['dwindle', 'scrolling']) {
+    runLua(`
+      active.tiled_layout = "${layout}"
+      first.floating = false
+      local ok = pcall(function()
+        ${snapScript('0xa', '', 'DP-1', 'top-right')}
+      end)
+      assert(not ok and not first.floating and action_count == 0)
+      do ${arrowSnapScript('0xa', 'DP-1', 'left')} end
+      assert(not first.floating and action_count == 1)
+    `);
+  }
+});
+
+test('uses a wider-than-half anchor and offers a candidate that can move the divider', () => {
+  const options = { token: 'wide', assistZones: ['right'] };
+  runLua(`
+    third.workspace = regular
+    for _, window in ipairs({first, second}) do window.tags = {"omarchy-floating-workspace"} end
+    second.metrics = {min_width = 750}
+    do ${previewScript('0xb', 'DP-1', 'right', 0.5, '1')} end
+    assert(last_event:match(",750,%d+$"))
+    do ${snapScript('0xa','','DP-1','left', options)} end
+    settle()
+    assert(last_event == "community.tile-together:snap-result:wide:1:ok:right:0xb")
+    do ${snapScript('0xa','0xb','DP-1','left', options)} end
+    settle()
+    assert(second.size.x == 750 and first.at.x + first.size.x < second.at.x)
+    local free_width = first.size.x
+    first.at.y = first.at.y + 20
+    third.workspace = active
+    third.tags = first.tags
+    do ${snapScript('0xc','','DP-1','top-left')} end
+    assert(third.at.x == first.at.x and third.size.x == free_width)
+  `);
+});
+
+test('does not resize a stale side-by-side pair into a third frame and resizes the active stack instead', () => {
+  runLua(`
+    for _, window in ipairs(windows) do window.tags = {"omarchy-floating-workspace"} end
+    first.metrics = {min_height = 480}
+    do ${snapScript('0xb','0xc','DP-1','left',{companionZone:'bottom-right'})} end
+    do ${snapScript('0xa','','DP-1','top-right')} end
+    local lowHeight, leftWidth = third.size.y, second.size.x
+    local ok = pcall(function()
+      ${adjustSplitScript('0xb','0xc','DP-1',0.4,'left','bottom-right')}
+    end)
+    assert(not ok and third.size.y == lowHeight and second.size.x == leftWidth)
+    do ${resizeStackScript('0xc', 'DP-1', true)} end
+    assert(first.size.y == 480 and third.size.y == lowHeight)
+    do ${resizeStackScript('0xc', 'DP-1', false)} end
+    assert(first.size.y > 480 and third.size.y < lowHeight and second.size.x == leftWidth)
+    do ${resizeStackScript('0xc', 'DP-1', true)} end
+    assert(first.size.y == 480 and third.size.y == lowHeight)
+  `);
+});
+
+test('restores untouched snap participants if the work area changes before verification', () => {
+  runLua(`
+    first.tags = {"omarchy-floating-workspace"}
+    first.metrics = {min_height = 480}
+    do ${snapScript('0xc','','DP-1','bottom-right')} end
+    local top = third.at.y
+    do ${snapScript('0xa','','DP-1','top-right',{token:'stale',assistZones:[]})} end
+    assert(third.at.y > top)
+    monitor.reserved.top = monitor.reserved.top + 15
+    settle()
+    assert(last_event == "community.tile-together:snap-result:stale:1:changed::")
+    assert(third.at.y == top and first.at.y == 150 and tile_together_snap_undo == nil)
+  `);
+});
+
+test('pointer divider revalidates a narrow gap, clamps size, and leaves unrelated windows alone', () => {
+  const request = (at, delta) => dividerScript('0xa', 'DP-1', 'pointer', { peer: '0xb', at, delta });
+  runLua(`
+    first.tags, second.tags = {"omarchy-floating-workspace"}, {"omarchy-floating-workspace"}
+    first.metrics = {min_width = 610}
+    third.workspace = regular
+    do ${snapScript('0xa','0xb','DP-1','left')} end
+    local before = action_count
+    do ${dividerScript('0xa', 'DP-1', '1')} end
+    assert(action_count == before + 1)
+    assert(last_event:find("divider:1:0xb,x,635,", 1, true))
+    local old_width = first.size.x
+    do ${request(637, 90)} end
+    assert(first.size.x == old_width)
+    do ${request(640, -90)} end
+    assert(first.size.x == 610)
+    do ${request(627, 30)} end
+    assert(first.size.x == 640 and second.at.x > first.at.x + first.size.x)
+    local end_width = first.size.x
+    third.workspace = active
+    third.at, third.size = {x = -700, y = 250}, {x = 200, y = 250}
+    do ${dividerScript('0xa', 'DP-1', '2')} end
+    assert(last_event == "community.tile-together:divider:2:")
+    do ${request(657, 25)} end
+    assert(first.size.x == end_width and third.at.x == -700 and third.size.y == 250)
+  `);
+});
+
+test('expands and restores a floating snapped pair using its measured decorated frames', () => {
+  runLua(`
+    third.workspace = regular
+    first.tags = {"omarchy-floating-workspace"}
+    second.tags = {"omarchy-floating-workspace", "omarchy-minimized-from-1"}
+    first.metrics = {border = 7, top = 24}
+    second.metrics = {border = 3, top = 24}
+    do ${snapScript('0xa','0xb','DP-1','left')} end
+    local paired = first.size.x
+    second.workspace = parked
+    do ${expandScript('0xa','DP-1',1,'left')} end
+    assert(first.size.x > paired and second.workspace == parked)
+    do ${snapScript('0xa','0xb','DP-1','left',{restore:true})} end
+    assert(first.size.x == paired and second.workspace == active)
   `);
 });
 
@@ -395,5 +557,53 @@ test('a delayed client minimum restores a visible window and suppresses Snap Ass
     assert(last_event == "community.tile-together:snap-result:size-test:1:fit::")
     assert(first.at.y == 200 and first.size.y == 600)
     assert(second.at.y == 150 and tile_together_snap_state == nil and tile_together_snap_undo == nil)
+  `);
+});
+
+test('two windows with the same app ID are offered according to individual size limits', () => {
+  const options = { token: 'same-app', assistZones: ['bottom-right', 'right'] };
+  runLua(`
+    second.class, third.class = "same-app", "same-app"
+    second.metrics = {min_height = 600, top = 24}
+    third.metrics = {min_height = 200, top = 24}
+    do ${snapScript('0xa', '', 'DP-1', 'bottom-left', options)} end
+    settle()
+    assert(last_event == "community.tile-together:snap-result:same-app:1:ok:bottom-right:0xc")
+    local before = action_count
+    do ${snapScript('0xa', '0xb', 'DP-1', 'bottom-left', { ...options, companionZone: 'bottom-right' })} end
+    assert(last_event == "community.tile-together:snap-result:same-app:1:fit::")
+    assert(action_count == before + 1 and second.at.y == 150 and second.size.y == 400)
+    third.workspace = regular
+    do ${snapScript('0xa', '', 'DP-1', 'bottom-left', options)} end
+    settle()
+    assert(last_event == "community.tile-together:snap-result:same-app:1:ok:right:0xb")
+  `);
+});
+
+test('rejects an impossible drop before resizing and fits a fixed-size window inside its slot', () => {
+  const options = { token: 'limit-test', assistZones: ['top-right'] };
+  runLua(`
+    first.metrics = {min_height = 600, top = 24}
+    local before = action_count
+    do ${snapScript('0xa', '', 'DP-1', 'top-left', options)} end
+    assert(last_event == "community.tile-together:snap-result:limit-test:1:fit::")
+    assert(action_count == before + 1 and first.at.y == 150 and first.size.y == 400)
+    first.metrics = {min_width = 300, max_width = 300, min_height = 200, max_height = 200, top = 24}
+    do ${snapScript('0xa', '', 'DP-1', 'bottom-right', options)} end
+    settle()
+    assert(first.size.x == 300 and first.size.y == 200)
+    assert(first.at.x + first.size.x == -12 and first.at.y + first.size.y == 800)
+  `);
+});
+
+test('Snap Assist still offers a fitting window parked from this workspace', () => {
+  runLua(`
+    second.workspace = parked
+    second.tags = {"omarchy-minimized-from-1"}
+    second.metrics = {min_width = 360, min_height = 220, top = 24}
+    third.workspace = regular
+    do ${snapScript('0xa', '', 'DP-1', 'right', {token: 'parked-test', assistZones: ['left']})} end
+    settle()
+    assert(last_event == "community.tile-together:snap-result:parked-test:1:ok:left:0xb")
   `);
 });

@@ -5,8 +5,10 @@ const { activationScript } = require('../Focus.js')
 
 const fixture = `
 local scene = { id = 1 }
+local other = { id = 2 }
 local parked = { special = true, name = "special:minimized" }
-local monitor = {name = "test", width = 1920, height = 1080, scale = 1, reserved = {left=0, top=26, right=0, bottom=0}}
+local monitor = {name = "test", x = 0, y = 0, width = 1920, height = 1080, scale = 1,
+                 reserved = {left=0, top=26, right=0, bottom=0}}
 local a = { address = "0xa", stable_id = "a", mapped = true, workspace = scene, floating = true, monitor = monitor,
             at = {x=10,y=55}, size = {x=1900,y=1012},
             fullscreen_handler = "default", fullscreen = 1, fullscreen_client = 1 }
@@ -17,11 +19,30 @@ local windows = { ["address:0xa"] = a, ["address:0xb"] = b }
 local active = a
 local raised
 local denyFocus
+local denyRaise
+local focusOnMove
+local accepted
 scene.fullscreen_window = a
+
+function tile_together_activate(_, activate) accepted = activate() end
+
+local function floating(address, workspace)
+    local window = {address = address, stable_id = address, mapped = true, workspace = workspace, monitor = monitor,
+                    floating = true, fullscreen = 0, at = a.at, size = a.size}
+    windows["address:" .. address] = window
+    return window
+end
 
 hl = {
     get_window = function(address) return windows[address] end,
     get_active_window = function() return active end,
+    get_workspace_windows = function(id)
+        local result = {}
+        for _, window in pairs(windows) do
+            if tostring(window.workspace.id) == id then result[#result + 1] = window end
+        end
+        return result
+    end,
     dsp = {
         focus = function(options) options.operation = "focus"; return options end,
         window = {
@@ -44,7 +65,8 @@ hl = {
             window.workspace.fullscreen_window = action.internal ~= 0 and window or nil
         elseif action.operation == "move" then
             assert(action.follow == false)
-            window.workspace = action.workspace == "1" and scene or parked
+            window.workspace = action.workspace == "1" and scene or (action.workspace == "2" and other or parked)
+            if window.workspace == parked and focusOnMove == window then active = window end
         elseif action.operation == "tag" then
             window.tags = window.tags or {}
             local tag = action.tag:sub(2)
@@ -56,6 +78,7 @@ hl = {
             end
         elseif action.operation == "raise" then
             assert(action.mode == "top")
+            if denyRaise then return {ok = false} end
             raised = window
         end
         return { ok = true }
@@ -69,7 +92,8 @@ function runLua(source) {
   assert.equal(result.status, 0, result.stderr)
 }
 
-const pick = (address, workspace, park) => '\ndo\n' + activationScript(address, workspace, park) + '\nend\n'
+const pick = (address, workspace, park, gesture) => '\ndo\n' + activationScript(address, workspace, park, gesture) + '\nend\n'
+const tiledTarget = 'a.fullscreen = 0; scene.fullscreen_window = nil; b.workspace = scene; b.floating = false\n'
 
 test('restores a parked window, suspends the maximizer, then re-maximizes it on return', () => {
   runLua(pick('0xB', 1) + `
@@ -102,15 +126,69 @@ test('restores parked windows but leaves other special workspaces under native c
 })
 
 test('uses the dock only for a screen-sized float that covers a selected tile', () => {
-  const geometry = 'a.fullscreen = 0; scene.fullscreen_window = nil; b.workspace = scene; b.floating = false\n'
-  runLua(geometry + pick('0xb', 0, '0xa') + `
+  runLua(tiledTarget + pick('0xb', 0, '0xa') + `
     assert(active == b and a.workspace == parked and a.tags[1] == "omarchy-minimized-from-1")
   ` + pick('0xa', 1, '0xb') + `
     assert(active == a and a.workspace == scene and a.floating and a.at.x == 10 and a.size.x == 1900)
   `)
-  runLua(geometry + 'a.size.x = 750\n' + pick('0xb', 0, '0xa') + `assert(active == b and a.workspace == scene)`)
-  runLua(geometry + pick('0xb', 0, '0xc') + `assert(active == b and a.workspace == scene)`)
-  runLua(geometry + 'denyFocus = true\n' + pick('0xb', 0, '0xa') + `assert(a.workspace == scene and #a.tags == 0)`)
+  runLua(tiledTarget + 'a.size.x = 750\n' + pick('0xb', 0, '0xa') + `assert(active == b and a.workspace == scene)`)
+  runLua(tiledTarget + pick('0xb', 0, '0xc') + `assert(active == a and a.workspace == scene)`)
+  runLua(tiledTarget + 'denyFocus = true\n' + pick('0xb', 0, '0xa') + `assert(a.workspace == scene and a.tags == nil)`)
+})
+
+test('reveals a tile across workspaces without moving an unrelated foreground window', () => {
+  runLua(tiledTarget + 'local previous = floating("0xc", other); active = previous\n' +
+    pick('0xb', 0, '0xc', 1) + `
+    assert(accepted and active == b and not b.floating and a.workspace == parked and previous.workspace == other)
+    assert(a.tags[1] == "omarchy-minimized-from-1" and b.at.x == 22 and b.size.x == 900)
+  ` + pick('0xa', 1, '0xb') + `
+    assert(active == a and a.workspace == scene and a.at.x == 10 and a.size.x == 1900)
+  `)
+})
+
+test('keeps fullscreen on the selected owner when it clears a floating cover', () => {
+  runLua(tiledTarget + `
+    b.fullscreen = 2; b.fullscreen_client = 2; scene.fullscreen_window = b
+    b.at = {x = 0, y = 0}; b.size = {x = 1920, y = 1080}
+    a.allowed_over_fullscreen = true
+  ` + pick('0xb', 0, '0xa', 1) + `
+    assert(accepted and active == b and a.workspace == parked)
+    assert(b.workspace == scene and b.fullscreen == 2 and b.fullscreen_client == 2)
+  `)
+})
+
+test('leaves protected or ambiguous covers in place and keeps fallback armed', () => {
+  for (const protection of [
+    'a.pinned = true',
+    'a.group = {}',
+    'a.swallowing = {}',
+    'a.fullscreen_client = 2',
+    'tile_together_snap_state = {["0xa"] = {identity = "a", workspace = "1", after = {10,55,1900,1012}}}',
+    'local another = floating("0xd", scene)',
+  ]) {
+    runLua(tiledTarget + `
+      local previous = floating("0xc", other); active = previous
+      ${protection}
+    ` + pick('0xb', 0, '0xc', 1) + `
+      assert(accepted == false and active == previous and a.workspace == scene and a.tags == nil)
+      assert(not another or another.workspace == scene)
+    `)
+  }
+})
+
+test('rolls back the cover if the compositor loses the new focus', () => {
+  runLua(tiledTarget + 'a.tags = {"omarchy-minimized-from-7"}; focusOnMove = a\n' +
+    pick('0xb', 0, '0xa', 1) + `
+    assert(accepted == false and active == a and a.workspace == scene)
+    assert(#a.tags == 1 and a.tags[1] == "omarchy-minimized-from-7")
+  `)
+})
+
+test('allows the stock fallback when a floating selection cannot be raised', () => {
+  runLua('denyRaise = true\n' + pick('0xb', 1, '', 1) + `
+    assert(accepted == false and active == a and b.workspace == parked)
+    assert(a.fullscreen == 1 and a.fullscreen_client == 1 and scene.fullscreen_window == a)
+  `)
 })
 
 test('restores the previous maximization when the requested focus fails', () => {

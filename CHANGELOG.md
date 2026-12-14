@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.8
+
+- Drag the shared divider of an active Floating snap pair. Both frames resize together at release, within their size limits.
+- Hide the grip when its gap is blocked or the underlying layout changes. Rebuild the native observer to pick up ordinary window resize events.
+- Keep the picker geometry defined while transitioning between Snap Assist and Alt+Tab.
+
+## 0.5.7
+
+- In Floating mode, adjust a stacked or side-by-side split around the windows’ size limits. Keep occupied windows outside that pair in place. Snap Assist can offer a free half when a companion cannot fit a quarter.
+- Preview the affected outer frames using Hyprland’s reserved areas, effective workspace gaps, window borders, and titlebar extents. Rebuild the native observer for these measurements.
+- Resize a stacked pair with the optional `Super + [` and `Super + ]` bindings. Let Hyprland handle tiled drags in Dwindle and Scrolling, and delegate tiled arrow focus when the optional arrow bindings are loaded.
+- Reveal a selected tile hidden by a single screen-sized float, including across workspaces. Preserve protected windows and keep stock cycling available when activation cannot complete.
+- Show the Herdr pane identifier once on each card so the title has more room. Small labels follow Omarchy’s font scale and fall back to the standard body size.
+- Document installation, updates, and removal of both the shell overlay and the Hyprland loaders.
+
 ## 0.5.6
 
 - Check which slots are occupied when dropping on a Snap Layouts card or a screen edge. Keep the existing snapped windows in place and skip Snap Assist when the layout has no free companion slot.

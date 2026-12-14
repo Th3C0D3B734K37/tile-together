@@ -21,8 +21,13 @@ Item {
   property var addresses: []
   property string selected: ""
   property var edgePreview: null
+  property var previewRequest: null
+  property int previewSequence: 0
   property var snapBarTarget: null
   property var snapChoice: null
+  property var divider: null
+  property int dividerSequence: 0
+  property bool nativeDrag: false
   property var savedPairs: ({})
   property var snapGroups: ({})
   property var windowZones: ({})
@@ -81,7 +86,7 @@ Item {
     switchGesture = gesture
     releasedAlt = false
     output = Hyprland.focusedMonitor?.name || ""
-    edgePreview = null
+    previewSnap(null)
     snapBarTarget = null
     snapChoice = null
     errorKey = ""
@@ -136,7 +141,7 @@ Item {
     switchVisible = false
     addresses = []
     selected = ""
-    edgePreview = null
+    previewSnap(null)
     snapBarTarget = null
     snapChoice = null
   }
@@ -295,19 +300,77 @@ Item {
     }
   }
 
+  function previewSnap(request) {
+    const previous = previewRequest
+    if (request && previous && request.address === previous.address && request.output === previous.output
+        && request.zone === previous.zone && request.ratio === previous.ratio) return
+    edgePreview = null
+    previewRequest = request ? Object.assign({}, request, { token: String(++previewSequence) }) : null
+    sendPreview()
+  }
+
+  function sendPreview() {
+    const request = previewRequest
+    if (!request || previewQuery.running || previewQuery.token === request.token) return
+    previewQuery.token = request.token
+    previewQuery.command = ["hyprctl", "eval", SnapLayout.previewScript(
+      request.address, request.output, request.zone, request.ratio, request.token)]
+    previewQuery.running = true
+  }
+
+  function showPreview(event) {
+    const request = previewRequest
+    if (!request || request.token !== event.token || opened || busy || sessionLocked) return
+    edgePreview = event.frames.length ? Object.assign({}, request, { frames: event.frames }) : null
+  }
+
+  function refreshDivider() {
+    divider = null
+    dividerSequence++
+    dividerDelay.restart()
+  }
+
+  function queryDivider() {
+    if (dividerQuery.running || opened || busy || sessionLocked || nativeDrag) return
+    const address = Windows.addressOf(Hyprland.activeToplevel?.address)
+    const monitor = Hyprland.focusedMonitor?.name
+    if (!address || !monitor || !windowZones[address] || !row(address)?.floating) return
+    dividerQuery.request = { address, output: monitor, token: String(dividerSequence) }
+    dividerQuery.command = ["hyprctl", "eval", SnapLayout.dividerScript(address, monitor, dividerQuery.request.token)]
+    dividerQuery.running = true
+  }
+
+  function commitDivider(delta) {
+    if (!divider || busy || opened || sessionLocked || nativeDrag) return
+    const frame = Object.assign({ delta }, divider)
+    executeLayout(SnapLayout.dividerScript(frame.address, frame.output, frame.token, frame), "resize-stack")
+  }
+
   function handleSnapEvent(data) {
     if (data === "community.tile-together:snap-cancel") {
-      edgePreview = null
+      if (nativeDrag) {
+        nativeDrag = false
+        refreshDivider()
+      }
+      previewSnap(null)
       snapBarTarget = null
       return
     }
     const event = Windows.dragEvent(data)
-    if (!event || sessionLocked || opened || busy) return
+    if (!event) return
+    const moving = !event.commit
+    if (nativeDrag !== moving) {
+      nativeDrag = moving
+      refreshDivider()
+    }
+    if (sessionLocked || opened || busy) return
     const monitor = Hyprland.monitors.values.find(entry => entry.name === event.output)
-    const eligible = row(event.address)?.canSnap && row(event.address)?.workspace === monitor?.activeWorkspace?.name
+    const window = row(event.address)
+    const eligible = window?.canSnap && window.floating && window.workspace === monitor?.activeWorkspace?.name
     const monitorInfo = monitor?.lastIpcObject
     const zone = eligible ? Windows.dragZone(event, monitorInfo) : ""
     if (zone === "bar" && !event.commit) {
+      if (!snapBarTarget) previewSnap(null)
       snapBarTarget = event
       return
     }
@@ -317,7 +380,7 @@ Item {
     const request = zone === "bar"
       ? (slot ? Object.assign({}, event, { zone: slot.zone, ratio: slot.ratio, layoutId: slot.layoutId }) : null)
       : (zone ? Object.assign({}, event, { zone }) : null)
-    edgePreview = event.commit ? null : request
+    previewSnap(event.commit ? null : request)
     if (event.commit && request) beginSnap(request)
   }
 
@@ -345,10 +408,20 @@ Item {
     return { group, monitor: monitor.name, wsId: ws.id }
   }
 
-  function setSplitRatio(nextRatio) {
+  function adjustSplit(delta) {
+    if (busy || opened || sessionLocked) return
+    const active = Windows.addressOf(Hyprland.activeToplevel?.address)
+    const monitor = Hyprland.focusedMonitor
+    const window = row(active)
+    const opposite = Windows.stackedCompanionZone(windowZones[active])
+    if (window?.floating && monitor && opposite && windowRows.some(entry => entry.address !== active
+        && entry.floating && entry.workspace === window.workspace && windowZones[entry.address] === opposite)) {
+      executeLayout(SnapLayout.resizeStackScript(active, monitor.name, delta > 0), "resize-stack")
+      return
+    }
     const info = activeWorkspaceGroup()
-    if (!info || busy || sessionLocked) return
-    const ratio = Windows.clampSplitRatio(nextRatio)
+    if (!info) return
+    const ratio = Windows.clampSplitRatio(info.group.ratio + delta)
     try {
       executeLayout(
         SnapLayout.adjustSplitScript(info.group.left, info.group.right, info.monitor, ratio, info.group.leftZone, info.group.rightZone),
@@ -360,10 +433,17 @@ Item {
     }
   }
 
-  function adjustSplit(delta) {
-    const info = activeWorkspaceGroup()
-    if (!info) return
-    setSplitRatio(info.group.ratio + delta)
+  function updatePairRatio(wsId, ratio) {
+    const current = snapGroups[wsId]
+    if (!current) return
+    const group = Object.assign({}, current, { ratio })
+    snapGroups = Object.assign({}, snapGroups, { [wsId]: group })
+    const pairs = Object.assign({}, savedPairs)
+    if (pairs[group.left]?.partner === group.right && pairs[group.right]?.partner === group.left) {
+      pairs[group.left] = Object.assign({}, pairs[group.left], { ratio })
+      pairs[group.right] = Object.assign({}, pairs[group.right], { ratio })
+      savedPairs = pairs
+    }
   }
 
   function offerCompanions(event, plan) {
@@ -376,8 +456,7 @@ Item {
       finishWithFocus(event.address)
       return
     }
-    const choices = windowRows.filter(entry => entry.address !== event.address && entry.canSnap
-      && !plan.excluded.includes(entry.address)
+    const choices = windowRows.filter(entry => plan.candidates.includes(entry.address) && entry.canSnap
       && (entry.workspace === workspace.name || (entry.minimized && entry.from === workspace.id)))
     if (!choices.length) {
       finishWithFocus(event.address)
@@ -499,11 +578,20 @@ Item {
     snapSettlement.stop()
     if (result.status !== "ok") {
       const key = result.status === "fit" ? "snap.slotTooSmall" : "pair.failed"
-      if (mode === "snap") errorKey = key
+      if (mode === "snap") {
+        if (result.status === "fit" && context.companion) {
+          addresses = addresses.filter(address => address !== context.companion)
+          selected = addresses[0] || ""
+        }
+        errorKey = key
+      }
       else if (result.status === "fit" && !sessionLocked)
         Quickshell.execDetached(["notify-send", "--app-name=Tile Together", "Tile Together", strings.t(key)])
       return
     }
+    const zones = Object.assign({}, windowZones, { [context.address]: context.zone })
+    if (context.companion) zones[context.companion] = context.partnerZone
+    windowZones = zones
     if (applyLayout.operation === "snap-first") {
       offerCompanions(context, result)
     } else if (mode === "snap") {
@@ -546,9 +634,15 @@ Item {
     if (mode === "snap" && (!live.has(snapChoice?.address) || !remaining.length)) dismiss()
   }
 
-  onSessionLockedChanged: if (sessionLocked) dismiss()
+  onSessionLockedChanged: {
+    if (sessionLocked) dismiss()
+    refreshDivider()
+  }
+  onBusyChanged: refreshDivider()
+  onWindowZonesChanged: refreshDivider()
 
   onModeChanged: {
+    refreshDivider()
     switchVisible = false
     if (mode === "switch") revealSwitch.restart()
     else revealSwitch.stop()
@@ -560,9 +654,29 @@ Item {
       const address = Windows.addressOf(Hyprland.activeToplevel?.address)
       root.rememberActive(address)
       if (root.row(address)?.app !== "org.omarchy.herdr") root.rememberTarget(address)
+      root.refreshDivider()
     }
+    function onFocusedMonitorChanged() { root.refreshDivider() }
     function onRawEvent(event) {
       if (event.name === "custom") {
+        const dividerResult = Windows.dividerEvent(event.data)
+        if (dividerResult) {
+          const request = dividerQuery.request
+          if (request?.token === dividerResult.token && request.token === String(root.dividerSequence)
+              && dividerResult.handle && !root.opened && !root.busy && !root.sessionLocked && !root.nativeDrag)
+            root.divider = Object.assign({}, request, dividerResult.handle)
+          return
+        }
+        const newRatio = /^community\.tile-together:divider-ratio:([1-9]\d{0,9}):(0\.\d{1,17})$/.exec(event.data)
+        if (newRatio) {
+          root.updatePairRatio(newRatio[1], Number(newRatio[2]))
+          return
+        }
+        if (event.data === "community.tile-together:resize-start" || event.data === "community.tile-together:resize-end") {
+          root.nativeDrag = event.data.endsWith("start")
+          root.refreshDivider()
+          return
+        }
         const input = /^community\.tile-together:(next|previous|commit|switch-cancel):([1-9]\d{0,8})$/.exec(event.data)
         if (input) {
           const gesture = Number(input[2])
@@ -606,12 +720,19 @@ Item {
             root.finishSnap(snapResult)
             break
           }
+          const preview = Windows.previewEvent(event.data)
+          if (preview) {
+            root.showPreview(preview)
+            break
+          }
           root.handleSnapEvent(event.data)
           break
         }
         }
         return
       }
+      if (/^(workspacev2|movewindowv2|monitoraddedv2|monitorremovedv2|openwindow|closewindow|fullscreen|changefloatingmode|pin|activespecialv2|configreloaded)$/.test(event.name))
+        root.refreshDivider()
       if (event.data === "omarchy-tile-together") {
         if (event.name === "openlayer") root.pickerMapped = true
         if (event.name === "closelayer") {
@@ -627,7 +748,7 @@ Item {
       }
       if (event.name !== "closewindow") return
       const address = Windows.addressOf(event.data)
-      if (root.edgePreview?.address === address) root.edgePreview = null
+      if (root.previewRequest?.address === address) root.previewSnap(null)
       if (root.snapBarTarget?.address === address) root.snapBarTarget = null
       if (root.windowZones[address]) root.updateZoneTracking(address, "", "", 0.5)
       if (!root.savedPairs[address]) return
@@ -641,6 +762,22 @@ Item {
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   Process {
+    id: previewQuery
+    property string token: ""
+    onExited: root.sendPreview()
+  }
+
+  Process {
+    id: dividerQuery
+    property var request: null
+    onExited: {
+      if (request?.token !== String(root.dividerSequence)) dividerDelay.restart()
+    }
+  }
+
+  Timer { id: dividerDelay; interval: 75; onTriggered: root.queryDivider() }
+
+  Process {
     id: applyLayout
     property string operation: ""
     property var context: null
@@ -650,27 +787,21 @@ Item {
       const result = reply.text.trim()
       if (exitCode === 0 && result === "ok") {
         if (context?.assistZones) return
-        if (operation === "snap-expand" || operation === "arrow-snap") return
+        if (operation === "snap-expand" || operation === "arrow-snap" || operation === "resize-stack") return
         if (operation === "adjust-split") {
-          if (context?.wsId && root.snapGroups[context.wsId]) {
-            const groups = Object.assign({}, root.snapGroups)
-            const group = Object.assign({}, groups[context.wsId], { ratio: context.ratio })
-            groups[context.wsId] = group
-            root.snapGroups = groups
-            const pairs = Object.assign({}, root.savedPairs)
-            if (pairs[group.left]?.partner === group.right && pairs[group.right]?.partner === group.left) {
-              pairs[group.left] = Object.assign({}, pairs[group.left], { ratio: context.ratio })
-              pairs[group.right] = Object.assign({}, pairs[group.right], { ratio: context.ratio })
-              root.savedPairs = pairs
-            }
-          }
+          if (context?.wsId) root.updatePairRatio(context.wsId, context.ratio)
           return
         }
         if (operation === "undo") {
           root.undoRecord = null
           const records = Object.assign({}, root.savedPairs)
-          for (const participant of context.participants) root.forgetPair(records, participant)
+          const zones = Object.assign({}, root.windowZones)
+          for (const participant of context.participants) {
+            root.forgetPair(records, participant)
+            delete zones[participant]
+          }
           root.savedPairs = records
+          root.windowZones = zones
           root.dismiss()
           return
         }
@@ -685,7 +816,8 @@ Item {
         } else if (operation === "undo") {
           root.undoRecord = null
           root.errorKey = "snap.undoUnavailable"
-        } else if (operation !== "snap-first" && operation !== "snap-expand" && operation !== "arrow-snap") {
+        } else if (operation !== "snap-first" && operation !== "snap-expand" && operation !== "arrow-snap"
+                   && operation !== "resize-stack") {
           root.errorKey = "pair.failed"
         }
       }
@@ -725,9 +857,9 @@ Item {
       target: root.snapBarTarget
       onHoveredSlotChanged: {
         if (!root.snapBarTarget) return
-        root.edgePreview = hoveredSlot
+        root.previewSnap(hoveredSlot
           ? { address: root.snapBarTarget.address, output: root.snapBarTarget.output, zone: hoveredSlot.zone, ratio: hoveredSlot.ratio }
-          : null
+          : null)
       }
     }
   }
@@ -735,5 +867,13 @@ Item {
   Loader {
     active: root.edgePreview !== null && !root.sessionLocked
     sourceComponent: SnapPreview { target: root.edgePreview }
+  }
+
+  Loader {
+    active: root.divider !== null
+    sourceComponent: SplitHandle {
+      target: root.divider
+      onMoved: delta => root.commitDivider(delta)
+    }
   }
 }

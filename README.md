@@ -1,27 +1,29 @@
 # Tile Together
 
-Tile Together brings desktop windows and Herdr panes into one Alt+Tab picker and adds drag-to-snap to Omarchy. Drag a titlebar to an edge, a corner, or a layout at the top of the display.
+Tile Together adds drag-to-snap to Omarchy and puts desktop windows and Herdr panes in one Alt+Tab picker. Tested with Omarchy 4.6, Hyprland 0.57.2, and Herdr TUI 0.9.5.
 
-The tested target is Omarchy 4.6 with Hyprland 0.57.2 and Herdr TUI 0.9.5.
+## Use
 
-## Usage
+- Hold either Alt and use Tab or Shift+Tab to cycle. Release Alt or click a card to select it. Alt+Esc cancels the picker while it is active.
+- In Floating mode, drag a titlebar to an edge, a corner, or a slot in the layout bar at the top. The preview shows the affected outer frames. If a dropped window needs more room, Tile Together can move the shared divider with a snapped neighbor in the same column or in the opposite half. An occupied third window keeps its place.
+- Choose a companion from Snap Assist when a slot is available, or press Esc to keep the placement. The picker offers windows that fit. A free half can be offered when a quarter is too small. A fixed-size window uses the size it supports within its slot.
+- In Floating mode, drag the short line between an active snapped pair. The line previews the new divider and both windows resize on release. The handle needs an unobstructed gap. The optional bracket keys also work without a visible handle.
+- Dwindle and Scrolling keep their native tiled drags and directional focus. Adaptive split sizing applies to Floating mode.
 
-- Hold either Alt and use Tab or Shift+Tab to cycle. Release Alt or click a card to select it.
-- Alt+Esc cancels an active switch. Outside the picker, the focused application handles that shortcut. Stock cycling takes over if the picker cannot complete activation.
-- Herdr panes from the standard Omarchy Herdr launcher appear as individual cards. Selecting one focuses it through Herdr’s local API and raises the terminal window. Snap Assist lists the terminal window because Hyprland places the entire terminal on the desktop.
-- After dropping a window, choose a companion for the free slot or press Esc to keep the first placement. Snap Assist preserves existing snapped windows and stays closed when every companion slot is occupied.
-- Drag snapping respects the bar, gaps, and titlebars. If an app needs a larger slot, its floating window returns to a visible position in the work area.
+The picker focuses a selected Herdr pane through Herdr’s local API and brings its terminal into view. Snap Assist works with the whole terminal window. The default API socket is `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock`. Set `TILE_TOGETHER_HERDR_SOCKET` for a different local socket. The picker shows a window card when it cannot identify a single supported Herdr host and endpoint.
+
+A native fullscreen window can be suspended during switching and restored on return. A single screen-sized float that almost entirely covers the selection can be minimized through Omarchy and restored through the picker or dock. Protected windows and ambiguous cases stay in place, with native cycling available as a fallback.
 
 ## Install
 
-For a fresh install, register the overlay with Omarchy and build the native drag observer. The build needs a C++23 compiler, `pkg-config`, and headers for the running Hyprland version.
+The native observer needs Make, a C++23 compiler, `pkg-config`, and Hyprland headers matching the running compositor. Use `hyprctl version` and `pkg-config --modversion hyprland` to check the installed versions.
 
 ```sh
 omarchy plugin add https://github.com/Th3C0D3B734K37/tile-together.git --enable
 make -C "$HOME/.config/omarchy/plugins/community.tile-together/native"
 ```
 
-Add this to your user Hyprland bindings after Omarchy’s stock bindings, then run `hyprctl reload` and `hyprctl configerrors`.
+Add this block to `~/.config/hypr/bindings.lua` after Omarchy’s stock bindings are loaded.
 
 ```lua
 do
@@ -31,21 +33,29 @@ do
 end
 ```
 
-For optional keyboard controls, load `hypr/seam-keys.lua` for `Super + [` and `Super + ]` seam resizing, or load `hypr/snap-keys.lua` for seam resizing and `Super + Arrow` snapping. Choose one file.
+For optional `Super + [` and `Super + ]` controls, load `hypr/seam-keys.lua` inside the same block. The keys shrink and grow the focused window in a stacked pair, or move the divider of a side-by-side pair. To also opt in to arrow snapping for floating windows, load `hypr/snap-keys.lua` in place of `hypr/seam-keys.lua`. The optional arrow file delegates directional focus to Hyprland when a tiled window is active.
 
-For a Git-managed installation, update with `omarchy plugin update community.tile-together`. For a manual installation, update the plugin files from the same revision and keep the compiled observer. After updating from 0.5.5 to 0.5.6, run `omarchy restart shell` to reload the QML in a fresh shell process. This update uses the same Alt+Tab bindings and observer binary. If you update Hyprland or replace the observer, rebuild it against matching headers and restart Hyprland to load the new binary. When upgrading from 0.4, remove the older `keybindings.lua` and `edge-snap.lua` loader entries.
+```sh
+hyprctl reload
+hyprctl configerrors
+```
 
-The overlay resolves the default Herdr socket at `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock`. `TILE_TOGETHER_HERDR_SOCKET` can select a different local socket for a single configured host. With the host missing, more than one possible host, or an unavailable or unsupported socket, the picker uses ordinary window cards.
+## Update
 
-## Foreground switching
+For a Git-managed install, update the overlay and rebuild the observer when moving to 0.5.8. Rebuild again when Hyprland or the observer changes, using headers that match the compositor.
 
-Selecting another app temporarily lifts a native fullscreen layer. Choosing its original owner again restores the fullscreen state. Herdr’s internal pane zoom stays independent of desktop window geometry.
+```sh
+omarchy plugin update community.tile-together
+make -B -C "$HOME/.config/omarchy/plugins/community.tile-together/native"
+```
 
-If the previously focused floating window almost completely covers a selected tile, the picker temporarily minimizes the floating window through Omarchy’s normal mechanism. It returns through Alt+Tab or the dock. This is limited to screen-sized covering windows. Ordinary floating dialogs and tracked snap pairs follow their existing rules.
+Save your work and log out and back in to load the rebuilt observer. For a QML-only update, `omarchy restart shell` reloads the overlay. For a manual install, copy the files from one revision and build its observer. If upgrading from 0.4, remove the old `keybindings.lua` and `edge-snap.lua` entries from your Hyprland bindings.
 
-## Preview scope
+## Uninstall
 
-Snap Assist fills a second window. Plain titlebar drag covers native Hyprland move operations. Multi-window snap-group cards, full three- or four-window fill sequences, and mouse resizing across a shared divider are outside this preview.
+1. Remove the Tile Together loader block and any optional Tile Together binding imports from `~/.config/hypr/bindings.lua` or the user configuration file where you added them.
+2. Run `hyprctl reload`, `hyprctl configerrors`, and `hyprctl plugin list`. Confirm the bindings work as expected and `tile-together-drag` is absent. If it is still loaded, log out and back in before removing its files.
+3. Remove the shell plugin with `omarchy plugin remove community.tile-together`. Omarchy prompts before removing a Git checkout.
 
 ## Verification
 

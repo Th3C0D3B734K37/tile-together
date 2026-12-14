@@ -60,11 +60,15 @@ local function dispatch(action, message)
     require_value(result.ok, message)
 end
 
+local function can_resize(window)
+    return not window.pinned and not window.group and not window.hidden
+        and not window.swallowing and (window.fullscreen or 0) <= 1
+end
+
 local function get_window(address)
     local window = hl.get_window("address:" .. address)
     require_value(window and window.mapped and window.workspace, "A selected window has closed")
-    require_value(not window.pinned and not window.group and not window.hidden
-        and not window.swallowing and (window.fullscreen or 0) <= 1, "Choose a standalone window outside fullscreen")
+    require_value(can_resize(window), "Choose a standalone window outside fullscreen")
     require_value(not window.workspace.special or window.workspace.name == "special:minimized",
         "Choose a window from a regular workspace or the dock")
     return window
@@ -87,15 +91,9 @@ local function has_tag(window, name)
     return false
 end
 
-local function is_self_framed(window)
-    if has_tag(window, "pip") then return true end
-    -- Omarchy's Chromium rule suppresses the Hyprbar only when the browser draws its own frame.
-    -- Older Hyprland versions do not expose csd to Lua. Reserve room for a possible Hyprbar there.
-    if has_tag(window, "chromium-based-browser") then return window.csd == true end
-    local cls = tostring(window.class or "")
-    if cls == "WebcamOverlay-small" or cls == "WebcamOverlay-medium" or cls == "WebcamOverlay-large" then return true end
-    if cls == "Hermes" and tostring(window.title or "") == "Hermes HUD" then return true end
-    return false
+local function window_metrics(window)
+    local query = hl.plugin and hl.plugin.tile_together and hl.plugin.tile_together.window_metrics
+    return query and query(window.address) or nil
 end
 
 local function release_float_claim(window)
@@ -153,14 +151,16 @@ local function reserve_margin(value)
     return type(value) == "number" and value >= 0 and value < math.huge
 end
 
-local function title_height(window)
+local function title_height(window, metrics)
+    metrics = metrics or window_metrics(window)
+    if metrics and metrics.top ~= nil and window.floating then return math.ceil(metrics.top) end
     if hl.plugin and not hl.plugin.hyprbars then return 0 end
     if hl.get_config("plugin.hyprbars.enabled") == false then return 0 end
-    if not has_tag(window, "omarchy-titlebar") or is_self_framed(window) then return 0 end
+    if window.csd == true or not has_tag(window, "omarchy-titlebar") then return 0 end
     return tonumber(hl.get_config("plugin.hyprbars.bar_height")) or 0
 end
 
-local function work_area(monitor)
+local function usable_area(monitor)
     require_value(type(monitor.scale) == "number" and monitor.scale > 0 and monitor.scale < math.huge,
         "The output scale is unavailable")
     local width = math.floor(monitor.width / monitor.scale)
@@ -170,56 +170,45 @@ local function work_area(monitor)
     local reserved = monitor.reserved
     require_value(type(reserved) == "table" and reserve_margin(reserved.left) and reserve_margin(reserved.top)
         and reserve_margin(reserved.right) and reserve_margin(reserved.bottom), "The compositor work area is unavailable")
-
-    local outer = edge_insets(hl.get_config("general.gaps_out"))
-    local inner = edge_insets(hl.get_config("general.gaps_in"))
-    local border = tonumber(hl.get_config("general.border_size")) or 0
-    local left = math.ceil(reserved.left) + math.max(outer.left, border)
-    local top = math.ceil(reserved.top) + math.max(outer.top, border)
-    local right = width - math.ceil(reserved.right) - math.max(outer.right, border)
-    local bottom = height - math.ceil(reserved.bottom) - math.max(outer.bottom, border)
-    local seam_x = math.max(border, inner.left, inner.right)
-    local seam_y = math.max(border, inner.top, inner.bottom)
-    local wx = (monitor.x or 0) + left
-    local wy = (monitor.y or 0) + top
-    local ww = right - left
-    local wh = bottom - top
-    require_value(ww >= 200 and wh >= 160, "The available area is too small")
-    return wx, wy, ww, wh, seam_x, seam_y
+    local left, top = math.ceil(reserved.left), math.ceil(reserved.top)
+    return (monitor.x or 0) + left, (monitor.y or 0) + top,
+        width - left - math.ceil(reserved.right), height - top - math.ceil(reserved.bottom)
 end
 
-local function box(monitor, zone, title_h, ratio, allow_small)
-    local wx, wy, ww, wh, seam_x, seam_y = work_area(monitor)
-    local split = math.max(0.25, math.min(0.75, tonumber(ratio) or 0.5))
-    local mid_x = math.floor(wx + ww * split)
-    local mid_y = math.floor(wy + wh * 0.5)
+local function work_area(monitor)
+    local x, y, width, height = usable_area(monitor)
+    local query = hl.plugin and hl.plugin.tile_together and hl.plugin.tile_together.workspace_gaps
+    local gaps = query and query(monitor.name) or {}
+    local outer = edge_insets(gaps.outer or hl.get_config("general.gaps_out"))
+    local inner = edge_insets(gaps.inner or hl.get_config("general.gaps_in"))
+    local padding = query and 0 or tonumber(hl.get_config("general.border_size")) or 0
+    local left, right = math.max(padding, outer.left), math.max(padding, outer.right)
+    local top, bottom = math.max(padding, outer.top), math.max(padding, outer.bottom)
+    local wx, wy = x + left, y + top
+    local ww, wh = width - left - right, height - top - bottom
+    require_value(ww >= 200 and wh >= 160, "The available area is too small")
+    inner.left, inner.right = math.max(padding, inner.left), math.max(padding, inner.right)
+    inner.top, inner.bottom = math.max(padding, inner.top), math.max(padding, inner.bottom)
+    return wx, wy, ww, wh, inner
+end
+
+local function box(monitor, zone, title_h, ratio, allow_small, cut)
+    local wx, wy, ww, wh, inner = work_area(monitor)
+    local split = tonumber(ratio) or 0.5
+    local mid_x = cut and cut.axis == "x" and cut.at or math.floor(wx + ww * split + 1e-7)
+    local mid_y = cut and cut.axis == "y" and cut.at or math.floor(wy + wh * 0.5)
 
     local x, y, w, h = wx, wy, ww, wh
-    if zone == "left" then
-        w = mid_x - seam_x - wx
-    elseif zone == "right" then
-        x = mid_x + seam_x
+    if zone == "left" or zone:sub(-5) == "-left" then
+        w = mid_x - inner.right - wx
+    elseif zone == "right" or zone:sub(-6) == "-right" then
+        x = mid_x + inner.left
         w = wx + ww - x
-    elseif zone == "top" then
-        h = mid_y - seam_y - wy
-    elseif zone == "bottom" then
-        y = mid_y + seam_y
-        h = wy + wh - y
-    elseif zone == "top-left" then
-        w = mid_x - seam_x - wx
-        h = mid_y - seam_y - wy
-    elseif zone == "top-right" then
-        x = mid_x + seam_x
-        w = wx + ww - x
-        h = mid_y - seam_y - wy
-    elseif zone == "bottom-left" then
-        w = mid_x - seam_x - wx
-        y = mid_y + seam_y
-        h = wy + wh - y
-    elseif zone == "bottom-right" then
-        x = mid_x + seam_x
-        w = wx + ww - x
-        y = mid_y + seam_y
+    end
+    if zone == "top" or zone:sub(1, 4) == "top-" then
+        h = mid_y - inner.bottom - wy
+    elseif zone == "bottom" or zone:sub(1, 7) == "bottom-" then
+        y = mid_y + inner.top
         h = wy + wh - y
     end
 
@@ -235,27 +224,195 @@ local function matches_geometry(window, x, y, width, height)
         and math.abs(sz.x - width) <= 4 and math.abs(sz.y - height) <= 4
 end
 
-local function snap_companion(first, monitor, workspace, zones, ratio)
-    local settled = {}
+local function frame_border(metrics)
+    return metrics and math.ceil(metrics.border or 0) or 0
+end
+
+local function window_slot(window, monitor, zone, ratio, metrics, cut)
+    local th = title_height(window, metrics)
+    local border = frame_border(metrics)
+    local x, y, w, h = box(monitor, zone, th, ratio, true, cut)
+    x, y, w, h = x + border, y + border, w - 2 * border, h - 2 * border
+    metrics = metrics or {}
+    local width = math.min(w, metrics.max_width and metrics.max_width > 0 and math.floor(metrics.max_width) or w)
+    local height = math.min(h, metrics.max_height and metrics.max_height > 0 and math.floor(metrics.max_height) or h)
+    if width < math.max(100, metrics.min_width or 0) or height < math.max(80, metrics.min_height or 0) then return nil end
+    if zone == "right" or zone:sub(-6) == "-right" then x = x + w - width end
+    if zone == "bottom" or zone:sub(1, 7) == "bottom-" then y = y + h - height end
+    return x, y, width, height, th, border
+end
+
+local function layout_item(window, monitor, zone, ratio, cut, metrics)
+    metrics = metrics or window_metrics(window)
+    local x, y, w, h, th, border = window_slot(window, monitor, zone, ratio, metrics, cut)
+    if not x then return nil end
+    return {
+        window = window, zone = zone, rectangle = {x, y, w, h},
+        frame = {x - border, y - th - border, w + 2 * border, h + th + 2 * border},
+    }
+end
+
+local function vertical_zone(zone)
+    local side = zone:match("^top%-(.+)$") or zone:match("^bottom%-(.+)$")
+    if zone == "top" or zone == "bottom" then side = "" end
+    return side, zone:sub(1, 3) == "top"
+end
+
+local function opposing_zone(zone)
+    if zone == "left" then return "right" end
+    if zone == "right" then return "left" end
+    local side, upper = vertical_zone(zone)
+    if side == nil then return nil end
+    return (upper and "bottom" or "top") .. (side == "" and "" or "-" .. side)
+end
+
+local function current_snap(window, monitor, workspace)
+    local saved = tile_together_snap_state and tile_together_snap_state[window.address]
+    if saved and window.floating and window.fullscreen == 0 and window.monitor and window.monitor.name == monitor.name
+        and saved.identity == window.stable_id and saved.workspace == workspace and saved.monitor == monitor.name
+        and matches_geometry(window, table.unpack(saved.after)) then return saved end
+end
+
+local function column_ratio(first, monitor, workspace, zone, ratio)
+    local side = vertical_zone(zone)
+    if side ~= "left" and side ~= "right" then return ratio end
+    local opposite = side == "left" and "right" or "left"
+    for _, other in ipairs(hl.get_workspace_windows(workspace)) do
+        if other.address ~= first.address and other.mapped then
+            local saved = current_snap(other, monitor, workspace)
+            if saved and saved.zone == opposite then return saved.ratio end
+        end
+    end
+    return ratio
+end
+
+local function adjoining_window(first, monitor, workspace, zone, ratio, allow_horizontal)
+    local opposing = opposing_zone(zone)
+    if not opposing then return nil end
+    if not allow_horizontal and vertical_zone(zone) == nil then return nil, opposing end
+    local sibling
+    for _, other in ipairs(hl.get_workspace_windows(workspace)) do
+        if other.address ~= first.address and other.mapped and can_resize(other) then
+            local saved = current_snap(other, monitor, workspace)
+            if saved and saved.zone == opposing and saved.ratio == ratio then
+                if sibling then return nil end
+                sibling = other
+            end
+        end
+    end
+    return sibling, opposing
+end
+
+local function divider_limits(first, second, monitor, zone, ratio, anchor, offset)
+    local axis = vertical_zone(zone) == nil and "x" or "y"
+
+    local first_metrics, second_metrics = window_metrics(first), second and window_metrics(second)
+    local function minimum(window, metrics)
+        local border = 2 * frame_border(metrics)
+        if axis == "x" then return math.max(100, metrics and metrics.min_width or 0) + border end
+        return math.max(80, metrics and metrics.min_height or 0) + border + (window and title_height(window, metrics) or 0)
+    end
+    local low_window, high_window = first, second
+    local low_metrics, high_metrics = first_metrics, second_metrics
+    if zone == "right" or zone:sub(1, 6) == "bottom" then
+        low_window, high_window = second, first
+        low_metrics, high_metrics = second_metrics, first_metrics
+    end
+    local wx, wy, ww, wh, inner = work_area(monitor)
+    local origin, length = wx, ww
+    local low_gap, high_gap = inner.right, inner.left
+    if axis == "y" then origin, length, low_gap, high_gap = wy, wh, inner.bottom, inner.top end
+    local low = math.ceil(origin + minimum(low_window, low_metrics) + low_gap)
+    local high = math.floor(origin + length - minimum(high_window, high_metrics) - high_gap)
+    if low > high then return nil end
+    local preferred = math.floor(origin + length * (axis == "y" and 0.5 or ratio))
+    if anchor and second then
+        local pos, sz = second.at, second.size
+        local border = frame_border(second_metrics)
+        if second == low_window then
+            preferred = (axis == "x" and pos.x + sz.x or pos.y + sz.y) + border + low_gap
+        else
+            preferred = (axis == "x" and pos.x or pos.y - title_height(second, second_metrics)) - border - high_gap
+        end
+    end
+    return {axis = axis, low = low, high = high,
+        at = math.floor(math.max(low, math.min(high, preferred + (offset or 0))))}
+end
+
+local function snap_plan(first, second, monitor, zone, other_zone, ratio, anchor, offset)
+    local cut
+    if other_zone and opposing_zone(zone) == other_zone then
+        cut = divider_limits(first, second, monitor, zone, ratio, anchor, offset)
+        if not cut then return nil end
+    end
+    local primary = layout_item(first, monitor, zone, ratio, cut)
+    local secondary = second and layout_item(second, monitor, other_zone, ratio, cut)
+    if not primary or (second and not secondary) then return nil end
+    local actual_ratio = ratio
+    if cut and cut.axis == "x" then
+        local wx, _, ww = work_area(monitor)
+        actual_ratio = (cut.at - wx) / ww
+    end
+    return {primary, secondary, ratio = actual_ratio}
+end
+
+local function frame_overlaps(a, b, tolerance)
+    tolerance = tolerance or 4
+    return math.min(a[1] + a[3], b[1] + b[3]) - math.max(a[1], b[1]) > tolerance
+        and math.min(a[2] + a[4], b[2] + b[4]) - math.max(a[2], b[2]) > tolerance
+end
+
+local function window_frame(window, metrics)
+    local pos, size = window.at, window.size
+    local title = title_height(window, metrics)
+    local border = frame_border(metrics)
+    return {pos.x - border, pos.y - title - border, size.x + 2 * border, size.y + title + 2 * border}
+end
+
+local function occupied(plan, monitor, workspace)
+    for _, other in ipairs(hl.get_workspace_windows(workspace)) do
+        if other.address ~= plan[1].window.address and (not plan[2] or other.address ~= plan[2].window.address)
+            and other.mapped and current_snap(other, monitor, workspace) then
+            local frame = window_frame(other, window_metrics(other))
+            for _, item in ipairs(plan) do
+                if frame_overlaps(frame, item.frame) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function floating_plan(first, second, monitor, workspace, zone, opposite, ratio)
+    local adaptive = has_tag(first, "omarchy-floating-workspace")
+    local adopted = false
+    if adaptive then
+        ratio = column_ratio(first, monitor, workspace, zone, ratio)
+        if not second then
+            second, opposite = adjoining_window(first, monitor, workspace, zone, ratio)
+            adopted = second ~= nil
+        end
+    end
+    local plan = snap_plan(first, second, monitor, zone, (second or adaptive) and opposite or nil, ratio, adopted)
+    if plan and adaptive and occupied(plan, monitor, workspace) then plan = nil end
+    return plan, second, opposite, plan and plan.ratio or ratio, adopted
+end
+
+local function snap_companion(first, monitor, workspace, zones, ratio, first_zone)
+    local candidates = {}
     local available = {}
     for _, zone in ipairs(zones) do
         local x, y, w, h = box(monitor, zone, 0, ratio, true)
         if w >= 100 and h >= 80 then available[zone] = {x, y, w, h} end
     end
-    local function overlaps(x, y, w, h, zx, zy, zw, zh)
-        return math.min(x + w, zx + zw) - math.max(x, zx) > 4
-            and math.min(y + h, zy + zh) - math.max(y, zy) > 4
-    end
     for _, window in ipairs(hl.get_workspace_windows(workspace)) do
         if window.address ~= first.address and window.mapped and not window.hidden then
-            local th = title_height(window)
-            local saved = tile_together_snap_state and tile_together_snap_state[window.address]
-            local placed = saved and saved.identity == window.stable_id and saved.workspace == workspace
-                and saved.monitor == monitor.name and matches_geometry(window, table.unpack(saved.after))
+            local metrics = window_metrics(window)
+            local placed = current_snap(window, monitor, workspace)
             if not placed then
                 for _, candidate_ratio in ipairs({ratio, 0.5, 0.65}) do
                     for _, zone in ipairs({"left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right", "maximize"}) do
-                        if matches_geometry(window, box(monitor, zone, th, candidate_ratio, true)) then
+                        local item = layout_item(window, monitor, zone, candidate_ratio, nil, metrics)
+                        if item and matches_geometry(window, table.unpack(item.rectangle)) then
                             placed = true
                             break
                         end
@@ -264,32 +421,57 @@ local function snap_companion(first, monitor, workspace, zones, ratio)
                 end
             end
             if placed then
-                settled[window.address] = true
-                local x, y, w, h = window.at.x, window.at.y - th, window.size.x, window.size.y + th
+                local frame = window_frame(window, metrics)
                 for zone, slot in pairs(available) do
-                    if overlaps(x, y, w, h, table.unpack(slot)) then available[zone] = nil end
+                    if frame_overlaps(frame, slot) then available[zone] = nil end
                 end
+            elseif window.floating and can_resize(window) then
+                candidates[#candidates + 1] = {window = window, metrics = metrics}
             end
         end
     end
-    for _, zone in ipairs(zones) do
-        if available[zone] then return zone, settled end
+    local parked = hl.get_workspace_windows("special:minimized") or {}
+    for _, window in ipairs(parked) do
+        if window.mapped and can_resize(window) and has_tag(window, "omarchy-minimized-from-" .. workspace) then
+            candidates[#candidates + 1] = {window = window, metrics = window_metrics(window)}
+        end
     end
-    return "", settled
+    for _, zone in ipairs(zones) do
+        if available[zone] then
+            local fitting = {}
+            for _, entry in ipairs(candidates) do
+                local fits
+                if opposing_zone(first_zone) == zone and has_tag(first, "omarchy-floating-workspace") then
+                    fits = snap_plan(first, entry.window, monitor, first_zone, zone, ratio)
+                else
+                    fits = window_slot(entry.window, monitor, zone, ratio, entry.metrics)
+                end
+                if fits then
+                    fitting[#fitting + 1] = entry.window.address
+                end
+            end
+            if #fitting > 0 then return zone, fitting end
+        end
+    end
+    return "", {}
 end
 
-local function place_float(window, monitor, zone, ratio)
-    floating(window, true)
-    local th = title_height(window)
-    local x, y, w, h = box(monitor, zone, th, ratio)
+local function in_frame_bounds(frame, monitor)
+    local wx, wy, ww, wh = usable_area(monitor)
+    local x, y, w, h = table.unpack(frame)
+    return x >= wx and y >= wy and x + w <= wx + ww and y + h <= wy + wh
+end
+
+local function place_float(window, monitor, zone, ratio, plan)
+    require_value(window.floating, "The selected window is no longer floating")
+    plan = require_value(plan or layout_item(window, monitor, zone, ratio), "The window needs more room to snap")
+    local x, y, w, h = table.unpack(plan.rectangle)
     geometry(window, x, y, w, h)
     -- The Lua window geometry reports the compositor's destination, even during animations.
     require_value(window.floating and matches_geometry(window, x, y, w, h),
         "A selected window did not reach its snap zone")
-    local wx, wy, ww, wh = work_area(monitor)
-    local pos, sz = window.at, window.size
-    require_value(pos.x >= wx - 4 and pos.y - th >= wy - 4
-        and pos.x + sz.x <= wx + ww + 4 and pos.y + sz.y <= wy + wh + 4,
+    local frame = window_frame(window, window_metrics(window))
+    require_value(in_frame_bounds(frame, monitor),
         "A selected window did not fit its work area")
 end
 
@@ -304,9 +486,9 @@ local function snapshot(window)
 end
 
 local function output_geometry(monitor)
-    local reserved = monitor.reserved or {}
+    local x, y, w, h, gaps = work_area(monitor)
     return table.concat({ monitor.x, monitor.y, monitor.width, monitor.height, monitor.scale,
-        monitor.transform or 0, reserved.left or 0, reserved.top or 0, reserved.right or 0, reserved.bottom or 0 }, ":")
+        monitor.transform or 0, x, y, w, h, gaps.left, gaps.top, gaps.right, gaps.bottom }, ":")
 end
 
 local function undo_item(state, monitor)
@@ -352,8 +534,14 @@ end
 
 local function remember_zone(window, monitor, zone, ratio, pre)
     tile_together_snap_state = tile_together_snap_state or {}
+    for address, state in pairs(tile_together_snap_state) do
+        local live = hl.get_window("address:" .. address)
+        if not live or not live.mapped or live.stable_id ~= state.identity then
+            tile_together_snap_state[address] = nil
+        end
+    end
     local existing = tile_together_snap_state[window.address]
-    local saved_pre = (existing and existing.pre) or pre
+    local saved_pre = (existing and existing.identity == window.stable_id and existing.pre) or pre
     tile_together_snap_state[window.address] = {
         identity = window.stable_id,
         monitor = monitor.name,
@@ -376,12 +564,11 @@ local function restore(state)
     end
 end
 
-local function restore_visible(state, monitor)
-    restore(state)
+local function keep_visible(state, monitor)
     local window = state.window
     if not state.floating or state.mode ~= 0 or state.workspace ~= workspace_name(monitor.active_workspace) then return end
     local wx, wy, ww, wh = work_area(monitor)
-    local th = title_height(window)
+    local th = title_height(window, window_metrics(window))
     local width = math.min(state.width, ww)
     local height = math.min(state.height, wh - th)
     local x = math.max(wx, math.min(state.x, wx + ww - width))
@@ -389,6 +576,11 @@ local function restore_visible(state, monitor)
     if x ~= state.x or y ~= state.y or width ~= state.width or height ~= state.height then
         geometry(window, x, y, width, height)
     end
+end
+
+local function restore_visible(state, monitor)
+    restore(state)
+    keep_visible(state, monitor)
 end
 
 local function verify_slot(expected)
@@ -417,6 +609,55 @@ local function side_by_side(left, right)
     local overlap = math.min(left_at.y + left_size.y, right_at.y + right_size.y) - math.max(left_at.y, right_at.y)
     return left_at.x < right_at.x and left_at.x + left_size.x <= right_at.x + 4
         and overlap > math.min(left_size.y, right_size.y) / 2
+end
+
+local function resize_pair(plan, monitor, destination)
+    if not plan or occupied(plan, monitor, destination) then return false end
+    local states = {snapshot(plan[1].window), snapshot(plan[2].window)}
+    local ok, issue = pcall(function()
+        for _, item in ipairs(plan) do place_float(item.window, monitor, item.zone, plan.ratio, item) end
+    end)
+    if not ok then
+        for _, state in ipairs(states) do pcall(restore, state) end
+        error(issue, 0)
+    end
+    for _, item in ipairs(plan) do remember_zone(item.window, monitor, item.zone, plan.ratio) end
+    return true
+end
+
+local function pointer_pair(first, monitor)
+    local active = monitor and monitor.active_workspace
+    local special = monitor and monitor.special_workspace
+    if not first or not active or active.id < 1 or not first.workspace or active.id ~= first.workspace.id
+        or active.fullscreen_window or (special and special.name ~= "") or not has_tag(first, "omarchy-floating-workspace")
+        or not first.mapped or not can_resize(first) then return nil end
+    local destination = tostring(active.id)
+    local saved = current_snap(first, monitor, destination)
+    if not saved then return nil end
+    local second, opposite = adjoining_window(first, monitor, destination, saved.zone, saved.ratio, true)
+    if not second then return nil end
+    local cut = divider_limits(first, second, monitor, saved.zone, saved.ratio, true)
+    if not cut or cut.low >= cut.high then return nil end
+
+    local a = window_frame(first, window_metrics(first))
+    local b = window_frame(second, window_metrics(second))
+    local axis = cut.axis == "x" and 1 or 2
+    if a[axis] > b[axis] then a, b = b, a end
+    local gap_start = math.ceil(a[axis] + a[axis + 2])
+    local gap_end = math.floor(b[axis])
+    local cross = 3 - axis
+    local start = math.ceil(math.max(a[cross], b[cross]))
+    local finish = math.floor(math.min(a[cross] + a[cross + 2], b[cross] + b[cross + 2]))
+    local gap, length = gap_end - gap_start, math.min(72, finish - start)
+    if gap < 3 or gap > 24 or length < 48 then return nil end
+    local center = math.floor((start + finish - length) / 2)
+    local rectangle = axis == 1 and {gap_start, center, gap, length} or {center, gap_start, length, gap}
+    for _, other in ipairs(hl.get_windows()) do
+        if other.address ~= first.address and other.address ~= second.address and other.mapped
+            and not other.hidden and other.workspace and (other.pinned or other.workspace.id == active.id)
+            and frame_overlaps(window_frame(other, window_metrics(other)), rectangle, 0) then return nil end
+    end
+    return {peer = second, opposite = opposite, saved = saved, cut = cut, rectangle = rectangle, destination = destination}
 end
 
 local function tile_pair(first, second, side)
@@ -468,6 +709,7 @@ end
 local zone = "${targetZone}"
 local opposite = "${partnerZone}"
 local ratio = ${ratio}
+local floating_workspace = has_tag(first, "omarchy-floating-workspace")
 local other_windows = false
 for _, window in ipairs(hl.get_workspace_windows(destination)) do
     if window.address ~= first.address and (not second or window.address ~= second.address) then
@@ -475,27 +717,39 @@ for _, window in ipairs(hl.get_workspace_windows(destination)) do
         require_value((window.fullscreen or 0) == 0, "Restore the maximized window before snapping")
     end
 end
-${assist ? `
-local zones = {${slots}}
-if second then
-    local available, settled = snap_companion(first, monitor, destination, zones, ratio)
-    require_value(available == opposite and not settled[second.address], "The snapped layout has changed")
-end
-local function emit_result(status, available, excluded)
-    hl.dispatch(hl.dsp.event("community.tile-together:snap-result:${token}:" .. destination .. ":"
-        .. status .. ":" .. (available or "") .. ":" .. (excluded or "")))
-end
-` : ""}
-
-local floating_workspace = has_tag(first, "omarchy-floating-workspace")
 local native = second and not other_windows and workspace.tiled_layout == "dwindle" and not floating_workspace
     and (zone == "left" or zone == "right") and opposite == (zone == "left" and "right" or "left")
     and math.abs(ratio - 0.5) <= 0.005
+local plan, adopted_sibling
+if not native then
+    require_value(first.floating and (not second or second.floating),
+        "Use the workspace's native tiling for tiled windows")
+    plan, second, opposite, ratio, adopted_sibling = floating_plan(first, second, monitor, destination, zone, opposite, ratio)
+end
+${assist ? `
+local zones = {${slots}}
+local function emit_result(status, available, candidates)
+    hl.dispatch(hl.dsp.event("community.tile-together:snap-result:${token}:" .. destination .. ":"
+        .. status .. ":" .. (available or "") .. ":" .. (candidates or "")))
+end
+if not native and not plan then
+    keep_visible(snapshot(first), monitor)
+    emit_result("fit")
+    return
+end
+if second and not adopted_sibling and not native then
+    local available, fitting = snap_companion(first, monitor, destination, {opposite}, ratio, zone)
+    local eligible = false
+    for _, address in ipairs(fitting) do
+        if address == second.address then eligible = true; break end
+    end
+    require_value(available == opposite and eligible, "The snapped layout has changed")
+end
+` : 'require_value(native or plan, "The window needs more room to snap")'}
 if ${!!(options && options.restore)} then
     require_value(second and second.workspace.name == "special:minimized", "The companion is no longer minimized")
-    local title = title_height(first)
-    local unchanged = first.floating and (matches_geometry(first, box(monitor, zone, title, ratio))
-        or (not other_windows and matches_geometry(first, box(monitor, "", title))))
+    local saved = current_snap(first, monitor, destination)
+    local unchanged = saved and (saved.zone == zone or (not other_windows and saved.zone == "maximize"))
     require_value(unchanged or (native and not first.floating), "The snapped layout has changed")
 end
 local first_state = snapshot(first)
@@ -515,9 +769,9 @@ local ok, issue = pcall(function()
     if native then
         tile_pair(first, second, zone)
     else
-        place_float(first, monitor, zone, ratio)
+        place_float(first, monitor, zone, ratio, plan[1])
         if second and opposite ~= "" then
-            place_float(second, monitor, opposite, ratio)
+            place_float(second, monitor, opposite, ratio, plan[2])
         end
         if second and not floating_workspace and second_state.workspace ~= destination then
             release_float_claim(second)
@@ -555,18 +809,21 @@ local bounds = output_geometry(monitor)
 -- Client size constraints can change the rectangle after this IPC request ends.
 hl.timer(function()
     local current = hl.get_monitor("${output}")
-    if not current or output_geometry(current) ~= bounds or not current.active_workspace
-        or workspace_name(current.active_workspace) ~= destination then
-        emit_result("changed")
-        return
-    end
     local result = verify_slot(expected_first)
     local companion_result = expected_second and verify_slot(expected_second) or "ok"
-    if result == "changed" or companion_result == "changed" then
+    if not current or not current.active_workspace or workspace_name(current.active_workspace) ~= destination
+        or output_geometry(current) ~= bounds or result == "changed" or companion_result == "changed" then
+        if current then
+            if expected_second and companion_result == "ok" then pcall(restore_visible, second_state, current) end
+            if result == "ok" then pcall(restore_visible, first_state, current) end
+        end
         emit_result("changed")
         return
     end
-    if result == "fit" or companion_result == "fit" then
+    local primary_frame = window_frame(first, window_metrics(first))
+    local secondary_frame = second and window_frame(second, window_metrics(second))
+    if result == "fit" or companion_result == "fit" or not in_frame_bounds(primary_frame, current)
+        or (secondary_frame and (not in_frame_bounds(secondary_frame, current) or frame_overlaps(primary_frame, secondary_frame, 0))) then
         if second_state then pcall(restore_visible, second_state, current) end
         pcall(restore_visible, first_state, current)
         emit_result("fit")
@@ -577,17 +834,9 @@ hl.timer(function()
         emit_result("ok")
         return
     end
-    local available, settled = snap_companion(first, current, destination, zones, ratio)
-    local excluded = {}
-    for address in pairs(settled) do
-        if #excluded == 32 then
-            available, excluded = "", {}
-            break
-        end
-        excluded[#excluded + 1] = address
-    end
+    local available, fitting = snap_companion(first, current, destination, zones, ratio, zone)
     commit()
-    emit_result("ok", available, table.concat(excluded, ","))
+    emit_result("ok", available, table.concat(fitting, ",", 1, math.min(#fitting, 32)))
 end, {type = "oneshot", timeout = 140})
 ` : "commit()"}
 `;
@@ -625,25 +874,98 @@ if not left.floating or not right.floating then
     return
 end
 local function still_snapped(window, zone)
-    local state = tile_together_snap_state and tile_together_snap_state[window.address]
-    return state and state.identity == window.stable_id and state.monitor == monitor.name
-        and state.workspace == tostring(workspace.id) and state.zone == zone
-        and matches_geometry(window, table.unpack(state.after))
+    local state = current_snap(window, monitor, tostring(workspace.id))
+    return state and state.zone == zone
 end
 require_value(still_snapped(left, left_zone) and still_snapped(right, right_zone), "The snapped layout has changed")
-local left_state = snapshot(left)
-local right_state = snapshot(right)
-local ok, issue = pcall(function()
-    place_float(left, monitor, left_zone, ratio)
-    place_float(right, monitor, right_zone, ratio)
-end)
-if not ok then
-    pcall(restore, left_state)
-    pcall(restore, right_state)
-    error(issue, 0)
+local plan = require_value(snap_plan(left, right, monitor, left_zone, right_zone, ratio),
+    "The windows need more room to resize the split")
+require_value(resize_pair(plan, monitor, tostring(workspace.id)), "The snapped layout has changed")
+`;
+}
+
+function resizeStackScript(address, monitorName, grow) {
+    var window = windowAddress(address);
+    var output = outputName(monitorName);
+    return helpers + `
+local first = get_window("${window}")
+local monitor = get_monitor("${output}")
+local workspace = monitor.active_workspace
+local special = monitor.special_workspace
+if not workspace or first.workspace.id ~= workspace.id or (special and special.name ~= "") then return end
+local destination = tostring(workspace.id)
+local saved = current_snap(first, monitor, destination)
+if not saved or not has_tag(first, "omarchy-floating-workspace") then return end
+local second, opposite = adjoining_window(first, monitor, destination, saved.zone, saved.ratio)
+if not second then return end
+local _, upper = vertical_zone(saved.zone)
+local _, _, _, height = work_area(monitor)
+local delta = math.floor(height * 0.05) * (upper and 1 or -1) * ${grow ? 1 : -1}
+local plan = snap_plan(first, second, monitor, saved.zone, opposite, saved.ratio, true, delta)
+resize_pair(plan, monitor, destination)
+`;
+}
+
+function dividerScript(address, monitorName, token, drag) {
+    var addressValue = windowAddress(address);
+    var output = outputName(monitorName);
+    var id = snapToken(token);
+    var operation;
+    if (drag) {
+        var peer = windowAddress(drag.peer);
+        if (!Number.isInteger(drag.at) || Math.abs(drag.at) > 1000000
+            || !Number.isInteger(drag.delta) || Math.abs(drag.delta) > 1000000)
+            throw new Error("Invalid divider position");
+        operation = `
+if not pair or pair.peer.address ~= "${peer}" or pair.cut.at - origin ~= ${drag.at} then return end
+local plan = snap_plan(first, pair.peer, monitor, pair.saved.zone, pair.opposite, pair.saved.ratio, true, ${drag.delta})
+if resize_pair(plan, monitor, pair.destination) and pair.cut.axis == "x" then
+    hl.dispatch(hl.dsp.event("community.tile-together:divider-ratio:" .. pair.destination .. ":" .. tostring(plan.ratio)))
+end`;
+    } else {
+        operation = `
+local data = ""
+if pair then
+    local x, y, w, h = table.unpack(pair.rectangle)
+    data = string.format("%s,%s,%d,%d,%d,%d,%d,%d,%d", pair.peer.address, pair.cut.axis,
+        x - monitor.x, y - monitor.y, w, h,
+        pair.cut.at - origin, pair.cut.low - origin, pair.cut.high - origin)
 end
-remember_zone(left, monitor, left_zone, ratio)
-remember_zone(right, monitor, right_zone, ratio)
+hl.dispatch(hl.dsp.event("community.tile-together:divider:${id}:" .. data))`;
+    }
+    return helpers + `
+local first = hl.get_active_window()
+if not first or first.address ~= "${addressValue}" then return end
+local monitor = hl.get_monitor("${output}")
+local pair = pointer_pair(first, monitor)
+local origin = pair and (pair.cut.axis == "x" and monitor.x or monitor.y) or 0
+${operation}
+`;
+}
+
+function previewScript(address, monitorName, zone, ratio, token) {
+    var window = windowAddress(address);
+    var output = outputName(monitorName);
+    var target = snapZone(zone);
+    var split = clampRatio(ratio);
+    var preview = snapToken(token);
+    return helpers + `
+local monitor = hl.get_monitor("${output}")
+local first = hl.get_window("address:${window}")
+local workspace = monitor and monitor.active_workspace
+local special = monitor and monitor.special_workspace
+local frames = {}
+if first and first.mapped and first.floating and can_resize(first) and first.workspace and workspace
+    and workspace.id > 0 and first.workspace.id == workspace.id and (not special or special.name == "")
+    and (not workspace.fullscreen_window or workspace.fullscreen_window.address == first.address) then
+    local plan = floating_plan(first, nil, monitor, tostring(workspace.id), "${target}", "", ${split})
+    for _, item in ipairs(plan or {}) do
+        local x, y, w, h = table.unpack(item.frame)
+        frames[#frames + 1] = string.format("%d,%d,%d,%d",
+            math.floor(x - monitor.x), math.floor(y - monitor.y), math.floor(w), math.floor(h))
+    end
+end
+hl.dispatch(hl.dsp.event("community.tile-together:preview:${preview}:" .. table.concat(frames, ";")))
 `;
 }
 
@@ -656,6 +978,10 @@ function arrowSnapScript(address, monitorName, direction, ratio) {
     return helpers + `
 local target = ${targetAddr ? 'get_window("' + targetAddr + '")' : 'hl.get_active_window()'}
 require_value(target and target.mapped and target.workspace and not target.workspace.special, "No active window to snap")
+if not target.floating then
+    hl.dispatch(hl.dsp.focus({direction = ({left = "l", right = "r", up = "u", down = "d"})["${direction}"]}))
+    return
+end
 require_value(not target.pinned and not target.group and not target.hidden and (target.fullscreen or 0) <= 1,
     "Choose a standalone window outside fullscreen")
 local monitor = get_monitor("${output}")
@@ -813,16 +1139,21 @@ for _, other in ipairs(hl.get_workspace_windows(tostring(window.workspace.id))) 
 end
 local edge = "${edge}"
 if edge ~= "" then
-    if not matches_geometry(window, box(monitor, edge, title_height(window), ${split})) then return end
+    local saved = current_snap(window, monitor, tostring(window.workspace.id))
+    if not saved or saved.zone ~= edge then return end
 end
-geometry(window, box(monitor, "", title_height(window)))
+place_float(window, monitor, "maximize", ${split})
+remember_zone(window, monitor, "maximize", ${split})
 `;
 }
 
 if (typeof module !== "undefined")
     module.exports = {
         snapScript: snapScript,
+        previewScript: previewScript,
         adjustSplitScript: adjustSplitScript,
+        resizeStackScript: resizeStackScript,
+        dividerScript: dividerScript,
         arrowSnapScript: arrowSnapScript,
         expandScript: expandScript,
         undoScript: undoScript

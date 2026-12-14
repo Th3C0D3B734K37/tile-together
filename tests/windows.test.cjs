@@ -88,14 +88,33 @@ test('accepts optional arrow, ratio, and undo events with safe IDs', () => {
 test('parses a snap result, including a layout with no free slot or a failed fit', () => {
   const prefix = 'community.tile-together:snap-result:corner-test:1:'
   assert.deepEqual(windows.snapResultEvent(prefix + 'ok:bottom-right:0xa,0xb'), {
-    token: 'corner-test', workspace: 1, status: 'ok', zone: 'bottom-right', excluded: ['0xa', '0xb'],
+    token: 'corner-test', workspace: 1, status: 'ok', zone: 'bottom-right', candidates: ['0xa', '0xb'],
   })
   assert.deepEqual(windows.snapResultEvent(prefix + 'ok::'), {
-    token: 'corner-test', workspace: 1, status: 'ok', zone: '', excluded: [],
+    token: 'corner-test', workspace: 1, status: 'ok', zone: '', candidates: [],
   })
   assert.equal(windows.snapResultEvent(prefix + 'fit::').status, 'fit')
   assert.equal(windows.snapResultEvent(prefix + 'ok:unknown:0xa'), null)
   assert.equal(windows.snapResultEvent(prefix + 'ok:top-left:invalid'), null)
   assert.deepEqual(windows.snapCompanionZones('top-right', 'left-two-right'), ['left', 'bottom-right'])
-  assert.deepEqual(windows.snapCompanionZones('top-right'), ['top-left', 'bottom-right'])
+  assert.deepEqual(windows.snapCompanionZones('top-right'), ['top-left', 'bottom-right', 'left'])
+})
+
+test('accepts only up to two complete preview frames', () => {
+  const prefix = 'community.tile-together:preview:2:'
+  assert.deepEqual(windows.previewEvent(prefix + '965,36,945,634;965,680,945,390'),
+    { token: '2', frames: [[965, 36, 945, 634], [965, 680, 945, 390]] })
+  assert.deepEqual(windows.previewEvent(prefix), { token: '2', frames: [] })
+  assert.equal(windows.previewEvent(prefix + '2,3,0,80'), null)
+  assert.equal(windows.previewEvent(prefix + '2,3,4,5;2,3,4,5;2,3,4,5'), null)
+})
+
+test('accepts bounded pointer divider geometry', () => {
+  const prefix = 'community.tile-together:divider:39:';
+  assert.deepEqual(windows.dividerEvent(prefix + '0xab,y,1410,690,72,10,695,695,800'),
+    { token: '39', handle: { peer: '0xab', axis: 'y', x: 1410, y: 690, width: 72,
+      height: 10, at: 695, low: 695, high: 800 } });
+  assert.deepEqual(windows.dividerEvent(prefix), { token: '39', handle: null });
+  assert.equal(windows.dividerEvent(prefix + '0xab,x,1410,690,72,10,695,695,800'), null);
+  assert.equal(windows.dividerEvent(prefix + '0xab,y,1410,690,72,10,810,695,800'), null);
 })

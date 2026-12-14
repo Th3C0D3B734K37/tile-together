@@ -108,7 +108,7 @@ PanelWindow {
 
         OverviewText {
           text: strings.t("snap.barTitle")
-          font.pixelSize: Commons.Style.font.bodySmall
+          compact: true
           font.bold: true
           opacity: 0.85
         }
@@ -118,7 +118,7 @@ PanelWindow {
         OverviewText {
           visible: barWindow.hoveredSlot !== null
           text: barWindow.activeSlotLabel()
-          font.pixelSize: Commons.Style.font.bodySmall
+          compact: true
           font.bold: true
           color: Commons.Color.accent
         }

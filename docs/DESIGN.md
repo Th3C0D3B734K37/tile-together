@@ -1,9 +1,23 @@
 # Tile Together design
 
-The picker uses Hyprland’s window identity and focus history. When one known Omarchy Herdr host is open, it requests a pane list and expands that host into cards. Before requesting pane focus, it reads the current pane identity and compares the terminal ID with the one shown in the picker. If the pane disappeared or the endpoint now identifies an unrelated pane, the picker focuses the containing window. Herdr 0.9.5 serves one API request per connection, so the identity check and focus request are separate calls.
+## Work area and frame geometry
 
-The native observer reads Hyprland’s active move target. It publishes motion at most every 16 milliseconds and reports the exact release point. Quickshell maps that point to an edge, corner, or slot in a layout card. Placement uses the monitor’s logical work area, compositor gaps and borders, and the window’s titlebar height.
+The monitor’s mode and scale give its full logical size. Hyprland reports space reserved on each edge, so a 1920×1080 output with a 26 px top bar has a 1920×1054 usable area starting at y = 26. Workspace gaps then constrain the layout inside that area. The native observer reads effective gaps, window size limits, borders, and reserved titlebar extents. Placement uses content dimensions for the resize request and outer frame dimensions for preview and bounds checks.
 
-Edge drops and layout cards share the same occupancy check. The compositor uses live geometry to recognize occupied slots and checks placement again before moving a companion. For floating snaps it waits briefly for client size limits to take effect before recording a successful snap. A client that grows beyond the requested slot returns to a visible position within the work area.
+## Snapping and resizing
 
-The picker leaves keyboard focus with the app during Alt+Tab. Hyprland consumes Alt+Esc only during the keyboard switch gesture. The gesture keeps a stock-cycling fallback until Hyprland confirms the target has focus.
+The native observer follows Hyprland’s active drag, limits preview events to one per 16 ms, and reports the exact release position. The overlay maps the pointer to a slot and asks the compositor for a preview. Preview and placement use the same geometry calculation. Placement recalculates from current metadata at release and checks the resulting frame after the client applies its limits.
+
+Omarchy marks Floating workspaces on their windows while Hyprland retains the workspace’s underlying tiled layout. Tile Together uses that workspace marker for adaptive sizing. The planner checks how far a divider can move while keeping both frames within their size limits. It can adjust same-column corner pairs and two side-by-side windows. It preserves occupied frames outside the affected pair, checks for a compatible free slot, and can offer a free half when no companion fits a quarter. A failed placement restores the affected window geometry. Stored window identities and geometry let later resize, restore, and undo operations reject stale placements.
+
+Tiled drags belong to Hyprland in Dwindle and Scrolling. The drag overlay accepts eligible windows that already float. The optional seam bindings change only an active supported pair. The optional arrow bindings dispatch native directional focus for tiled windows.
+
+The mouse divider is available for a current snapped pair in a Floating workspace. Its input region is the short strip inside the physical gap. The compositor checks that the strip is free of other windows and supplies the permitted travel range. While the pointer is held, the shell moves the guide line locally. On release, the compositor checks the pair, its existing divider position, and the live constraints before resizing both frames. Native window moves and resizes hide the handle while they are in progress.
+
+## Switching
+
+The picker leaves keyboard focus with the current app while Alt is held. Hyprland consumes Alt+Esc during an active gesture. A stock-cycling timeout stays armed until the plugin completes activation.
+
+With one supported Omarchy Herdr host, the picker makes a card for each pane. Before focusing a pane, it checks that the pane still has the terminal ID the picker showed. Herdr 0.9.5 serves one API request per connection, so the identity check and focus request use separate connections. If the pane disappears or the endpoint changes, the picker focuses the terminal window.
+
+Native fullscreen is stored with its original window and restored on return when supported. Floating selections can be raised within their compositor layer. For a single nearly complete screen-sized cover, Tile Together uses Omarchy’s minimized workspace and return tag. Protected or ambiguous cases keep native fallback available. Failed focus transitions undo changes made during activation.
