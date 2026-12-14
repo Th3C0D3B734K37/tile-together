@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.9
+
+- Hold Alt+Tab or Alt+Shift+Tab to move through the picker at a steady pace. Release Alt to choose the highlighted entry.
+- Reload Hyprland to apply the updated bindings. The 0.5.8 native observer is still used.
+
 ## 0.5.8
 
 - Drag the shared divider of an active Floating snap pair. Both frames resize together at release, within their size limits.

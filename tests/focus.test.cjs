@@ -200,11 +200,14 @@ test('restores the previous maximization when the requested focus fails', () => 
 
 test('keeps stock cycling armed when the target vanishes or activation fails', () => {
   runLua(`
-    local step, release, deadline
+    local step, tab_up, alt_up, deadline
     local stock_cycles = 0
     o = {
         rebind = function(chord, _, run) if chord == "ALT + TAB" then step = run end end,
-        bind = function(chord, _, run) if chord == "ALT + code:64" then release = run end end,
+        bind = function(chord, _, run)
+            if chord == "ALT + TAB" then tab_up = run
+            elseif chord == "ALT + code:64" then alt_up = run end
+        end,
     }
     hl.dsp.event = function() return { operation = "event" } end
     hl.dsp.window.cycle_next = function() return { operation = "cycle" } end
@@ -216,8 +219,13 @@ test('keeps stock cycling armed when the target vanishes or activation fails', (
     end
     dofile("hypr/alt-tab.lua")
 
-    step()
-    release()
+    local function switch()
+        step()
+        tab_up()
+        alt_up()
+    end
+
+    switch()
     windows["address:0xb"] = nil
     ${activationScript('0xb', 1, '', 1)}
     deadline()
@@ -227,16 +235,14 @@ test('keeps stock cycling armed when the target vanishes or activation fails', (
     ${activationScript('0xb', 1, '', 1)}
     assert(b.workspace == parked and active == a)
 
-    step()
-    release()
+    switch()
     denyFocus = true
     ${activationScript('0xb', 1, '', 2)}
     assert(b.workspace == parked and a.fullscreen == 1)
     deadline()
     assert(stock_cycles == 2 and active == a)
 
-    step()
-    release()
+    switch()
     denyFocus = false
     ${activationScript('0xb', 1, '', 3)}
     deadline()

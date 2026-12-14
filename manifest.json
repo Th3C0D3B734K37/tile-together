@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "community.tile-together",
   "name": "Tile Together",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "author": "Tile Together contributors",
   "description": "Switch between application windows and Herdr panes. Drag windows into snap layouts.",
   "kinds": [

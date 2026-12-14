@@ -76,7 +76,7 @@ pkg-config --modversion hyprland
 
 ### Switch or restore a window
 
-- Hold either **Alt**, then press **Tab** or **Shift+Tab** to cycle through windows across workspaces. Release Alt or click a card to activate it. **Alt+Esc** cancels an open picker. Scratchpads and other special workspaces stay outside the picker, apart from Omarchy's minimized windows.
+- Hold either **Alt**, then tap or hold **Tab** to cycle through windows across workspaces. Add **Shift** to go backward. Release Alt or click a card to activate it. **Alt+Esc** cancels an open picker. Scratchpads and other special workspaces stay outside the picker, apart from Omarchy's minimized windows.
 - Select a window marked **Minimized** to bring it back from Omarchy's dock.
 - Choose a Herdr pane card to focus that pane and bring its terminal into view. The default socket is `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock`. Set `TILE_TOGETHER_HERDR_SOCKET` in the environment of the Omarchy shell for a different local endpoint. With multiple candidate Herdr hosts or an unavailable API, the picker offers the terminal window as a regular card.
 
@@ -104,14 +104,9 @@ pkg-config --modversion hyprland
 
 ## Update
 
-For a Git-managed install, update the overlay and rebuild the native observer when upgrading Tile Together or after a Hyprland upgrade. Make sure the headers match the compositor you will run.
+For a Git-managed install, run `omarchy plugin update community.tile-together`. After the 0.5.9 keyboard update, run `hyprctl reload` and `hyprctl configerrors`. The native observer used by 0.5.8 works with this update.
 
-```sh
-omarchy plugin update community.tile-together
-make -B -C "$HOME/.config/omarchy/plugins/community.tile-together/native"
-```
-
-Save your work and log out and back in to load the rebuilt observer, then run `hyprctl plugin list`. For a manual install, update the files from the same source revision and build its observer. If your bindings still reference a versioned observer filename, update that loader to point to the artifact you built. If upgrading from 0.4, remove the old `keybindings.lua` and `edge-snap.lua` includes. A QML-only change can usually be applied with `omarchy shell shell reloadPlugins`.
+If the observer source or Hyprland changes, rebuild with `make -B -C "$HOME/.config/omarchy/plugins/community.tile-together/native"` using headers that match the compositor. Save your work and log out and back in to load the rebuilt observer, then run `hyprctl plugin list`. For a manual install, update the files from the same source revision. If your bindings reference a versioned observer filename, point the loader to the artifact you built. If upgrading from 0.4, remove the old `keybindings.lua` and `edge-snap.lua` includes. A QML-only change can usually be applied with `omarchy shell shell reloadPlugins`.
 
 ## Troubleshooting
 
